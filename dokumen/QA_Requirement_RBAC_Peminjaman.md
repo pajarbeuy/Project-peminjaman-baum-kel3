@@ -71,7 +71,7 @@ Jalankan untuk masing-masing role `TU`, `BAUM_STAFF`, `KABAG_UMUM`, dan `KABIRO`
 ### QA-RBAC-06 — Visibilitas form pada frontend
 
 1. Login sebagai Mahasiswa dan pastikan menu serta form “Ajukan peminjaman” tampil.
-2. Login sebagai TU, BAUM Staff, Kabag Umum, dan Kabiro; pastikan menu tidak tampil dan form tidak dapat dibuka dari state navigasi sebelumnya.
+2. Login sebagai TU, BAUM Staff, Kabag Umum, dan Kabiro; pastikan menu tidak tampil, aksi lanjut dari ketersediaan tidak tersedia, dan form tidak dapat dibuka dari state navigasi sebelumnya.
 3. Dengan sesi staf, panggil API pengajuan secara langsung.
 
 **Hasil yang diharapkan:** menu/form hanya tersedia bagi Mahasiswa; pemanggilan langsung ke API tetap menghasilkan HTTP `403`.
