@@ -116,7 +116,7 @@ function Availability() {
   return <section className="st-page"><div className="st-heading"><div><p className="st-kicker">KETERSEDIAAN</p><h1>Cek ketersediaan sarana</h1><p>Pilih tanggal untuk memuat stok barang terkini dari backend.</p></div></div><label className="st-date">Tanggal peminjaman<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label><div className="st-section"><h2>Ruang kelas</h2><p className="st-note">API jadwal ruang berdasarkan tanggal belum tersedia. Daftar berikut adalah data ruang aktif, bukan konfirmasi ketersediaan.</p><StateMessage state={rooms} retry={() => setRefreshKey((key) => key + 1)} />{rooms.data.length > 0 && <div className="st-chip-list">{rooms.data.map((room) => <span className="st-chip" key={room.id}>{room.kode} · Lantai {room.lantai}</span>)}</div>}</div><div className="st-section"><h2>Laboratorium</h2><p className="st-note">API jadwal laboratorium berdasarkan tanggal belum tersedia. Daftar berikut adalah data aktif, bukan konfirmasi ketersediaan.</p><StateMessage state={labs} retry={() => setRefreshKey((key) => key + 1)} />{labs.data.length > 0 && <div className="st-chip-list">{labs.data.map((lab) => <span className="st-chip" key={lab.id}>{lab.nama} · {lab.kode}</span>)}</div>}</div><div className="st-section"><h2>Stok barang {date && <small>pada {date}</small>}</h2><StateMessage state={items} retry={() => setRefreshKey((key) => key + 1)} />{items.data.length > 0 && <div className="st-table-wrap"><table className="st-table"><thead><tr><th>Barang</th><th>Kategori</th><th>Stok tersedia</th></tr></thead><tbody>{items.data.map((item) => <tr key={item.id}><td>{item.nama}</td><td>{item.kategori}</td><td><span className={item.stokTersedia > 0 ? 'st-stock-ok' : 'st-stock-empty'}>{item.stokTersedia}</span></td></tr>)}</tbody></table></div>}</div></section>
 }
 
-function NewLoan() {
+function NewLoan({ user }: { user: User }) {
   const rooms = useResource<Room>('/rooms')
   const labs = useResource<Lab>('/labs')
   const items = useResource<Item>('/items')
@@ -133,7 +133,7 @@ function NewLoan() {
   const [success, setSuccess] = useState<Loan | null>(null)
   const eligibleDate = new Date(); eligibleDate.setDate(eligibleDate.getDate() + 7)
   const minDate = `${eligibleDate.getFullYear()}-${String(eligibleDate.getMonth() + 1).padStart(2, '0')}-${String(eligibleDate.getDate()).padStart(2, '0')}`
-  const isStudent = sessionStorage.getItem('baum.user')?.includes('MAHASISWA') ?? false
+  const isStudent = user.role === 'MAHASISWA'
   const requiredKinds: DocumentKind[] = isStudent ? ['SURAT_BIDANG_3', 'KTM', 'BIODATA_ORMAWA'] : ['SURAT_BIDANG_3', 'BIODATA_ORMAWA']
   const lookup = new Map(items.data.map((item) => [item.id, item]))
   const setLine = (index: number, patch: Partial<(typeof itemLines)[number]>) => setItemLines((current) => current.map((line, position) => position === index ? { ...line, ...patch } : line))
@@ -189,5 +189,7 @@ function NewLoan() {
 
 export default function SprintTwo({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [page, setPage] = useState<Page>('master')
-  return <main className="st-layout"><aside className="st-sidebar"><div className="st-brand"><span className="st-brand-mark">U</span><div><strong>UKRI</strong><small>Sarana &amp; Prasarana</small></div></div><nav className="st-nav" aria-label="Navigasi utama"><button className={page === 'master' ? 'is-active' : ''} onClick={() => setPage('master')}>Data master</button><button className={page === 'availability' ? 'is-active' : ''} onClick={() => setPage('availability')}>Ketersediaan</button><button className={page === 'booking' ? 'is-active' : ''} onClick={() => setPage('booking')}>Ajukan peminjaman</button></nav><div className="st-account"><span>{user.namaLengkap}</span><small>{user.role}</small><button className="st-signout" onClick={onLogout}>Keluar</button></div></aside><div className="st-content">{page === 'master' ? <MasterData /> : page === 'availability' ? <Availability /> : <NewLoan />}</div></main>
+  const canBorrow = user.role === 'MAHASISWA'
+  const visiblePage = page === 'booking' && !canBorrow ? 'master' : page
+  return <main className="st-layout"><aside className="st-sidebar"><div className="st-brand"><span className="st-brand-mark">U</span><div><strong>UKRI</strong><small>Sarana &amp; Prasarana</small></div></div><nav className="st-nav" aria-label="Navigasi utama"><button className={visiblePage === 'master' ? 'is-active' : ''} onClick={() => setPage('master')}>Data master</button><button className={visiblePage === 'availability' ? 'is-active' : ''} onClick={() => setPage('availability')}>Ketersediaan</button>{canBorrow && <button className={visiblePage === 'booking' ? 'is-active' : ''} onClick={() => setPage('booking')}>Ajukan peminjaman</button>}</nav><div className="st-account"><span>{user.namaLengkap}</span><small>{user.role}</small><button className="st-signout" onClick={onLogout}>Keluar</button></div></aside><div className="st-content">{visiblePage === 'master' ? <MasterData /> : visiblePage === 'availability' ? <Availability /> : <NewLoan user={user} />}</div></main>
 }
