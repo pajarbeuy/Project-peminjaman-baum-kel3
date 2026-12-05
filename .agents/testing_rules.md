@@ -28,6 +28,7 @@
 18. File pribadi tidak dapat diakses publik.
 19. Status ilegal dan operasi stok bersamaan tidak merusak konsistensi.
 20. Dashboard menampilkan data sesuai role dan cakupan akses.
+21. TU dan BAUM Staff mendapat HTTP 403 saat mencoba membuat, mengunggah dokumen, atau mengirim pengajuan; Mahasiswa yang terautentikasi dapat melakukannya jika validasi bisnis terpenuhi.
 
 ## Definition of Done untuk perubahan kode
 - Tes yang relevan lulus.
