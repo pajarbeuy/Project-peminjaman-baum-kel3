@@ -4,12 +4,14 @@ import { LoanRequestStatus } from '../common/enums/loan-request-status.enum';
 import { Role } from '../common/enums/role.enum';
 import { LoanRequest } from './entities/loan-request.entity';
 import { LoanRequestStatusHistory } from './entities/loan-request-status-history.entity';
+import { User } from '../users/entities/user.entity';
 
 describe('LoanRequestsService approval authority', () => {
   let service: LoanRequestsService;
   let requests: { manager: { transaction: jest.Mock } };
   let requestRepository: { createQueryBuilder: jest.Mock; save: jest.Mock };
   let historyRepository: { create: jest.Mock; save: jest.Mock };
+  let userRepository: Record<string, never>;
   let manager: { getRepository: jest.Mock };
 
   beforeEach(() => {
@@ -34,10 +36,12 @@ describe('LoanRequestsService approval authority', () => {
       create: jest.fn((history) => history),
       save: jest.fn(async (history) => history),
     };
+    userRepository = {};
     manager = {
       getRepository: jest.fn((entity) => {
         if (entity === LoanRequest) return requestRepository;
         if (entity === LoanRequestStatusHistory) return historyRepository;
+        if (entity === User) return userRepository;
         throw new Error(`Unexpected repository: ${entity.name}`);
       }),
     };
