@@ -2,15 +2,49 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { LoanRequestsService } from './loan-requests.service';
 import { LoanRequestStatus } from '../common/enums/loan-request-status.enum';
 import { Role } from '../common/enums/role.enum';
+import { LoanRequest } from './entities/loan-request.entity';
+import { LoanRequestStatusHistory } from './entities/loan-request-status-history.entity';
 
 describe('LoanRequestsService approval authority', () => {
   let service: LoanRequestsService;
-  let requests: { findOne: jest.Mock; save: jest.Mock };
+  let requests: { manager: { transaction: jest.Mock } };
+  let requestRepository: { createQueryBuilder: jest.Mock; save: jest.Mock };
+  let historyRepository: { create: jest.Mock; save: jest.Mock };
+  let manager: { getRepository: jest.Mock };
 
   beforeEach(() => {
+    requestRepository = {
+      createQueryBuilder: jest.fn(() => {
+        const query: {
+          where: jest.Mock;
+          setLock: jest.Mock;
+          getOne: jest.Mock;
+        } = {
+          where: jest.fn(),
+          setLock: jest.fn(),
+          getOne: jest.fn(),
+        };
+        query.where.mockReturnValue(query);
+        query.setLock.mockReturnValue(query);
+        return query;
+      }),
+      save: jest.fn(async (request) => request),
+    };
+    historyRepository = {
+      create: jest.fn((history) => history),
+      save: jest.fn(async (history) => history),
+    };
+    manager = {
+      getRepository: jest.fn((entity) => {
+        if (entity === LoanRequest) return requestRepository;
+        if (entity === LoanRequestStatusHistory) return historyRepository;
+        throw new Error(`Unexpected repository: ${entity.name}`);
+      }),
+    };
     requests = {
-      findOne: jest.fn(),
-      save: jest.fn(),
+      manager: {
+        transaction: jest.fn(async (callback) => callback(manager)),
+      },
     };
     service = new LoanRequestsService(
       requests as never,
@@ -20,8 +54,19 @@ describe('LoanRequestsService approval authority', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
     );
   });
+
+  function mockRequest(request: object) {
+    requestRepository.createQueryBuilder.mockImplementation(() => ({
+      where: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(request),
+    }));
+  }
 
   it.each([Role.BAUM_STAFF, Role.KABAG_UMUM])(
     'allows %s to approve a processed request',
@@ -31,8 +76,7 @@ describe('LoanRequestsService approval authority', () => {
         status: LoanRequestStatus.DIPROSES_BAUM,
         rejectionReason: null,
       };
-      requests.findOne.mockResolvedValue(request);
-      requests.save.mockResolvedValue(request);
+      mockRequest(request);
 
       const result = await service.transition(
         request.id,
@@ -42,7 +86,14 @@ describe('LoanRequestsService approval authority', () => {
       );
 
       expect(result.status).toBe(LoanRequestStatus.DISETUJUI);
-      expect(requests.save).toHaveBeenCalledWith(request);
+      expect(requestRepository.save).toHaveBeenCalledWith(request);
+      expect(historyRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fromStatus: LoanRequestStatus.DIPROSES_BAUM,
+          toStatus: LoanRequestStatus.DISETUJUI,
+          actorRole: role,
+        }),
+      );
     },
   );
 
@@ -54,8 +105,7 @@ describe('LoanRequestsService approval authority', () => {
         status: LoanRequestStatus.DIPROSES_BAUM,
         rejectionReason: null,
       };
-      requests.findOne.mockResolvedValue(request);
-      requests.save.mockResolvedValue(request);
+      mockRequest(request);
 
       const result = await service.transition(
         request.id,
@@ -67,6 +117,11 @@ describe('LoanRequestsService approval authority', () => {
 
       expect(result.status).toBe(LoanRequestStatus.DITOLAK);
       expect(result.rejectionReason).toBe('Dokumen belum sesuai.');
+      expect(historyRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reason: 'Dokumen belum sesuai.',
+        }),
+      );
     },
   );
 
@@ -76,7 +131,7 @@ describe('LoanRequestsService approval authority', () => {
       status: LoanRequestStatus.DIPROSES_BAUM,
       rejectionReason: null,
     };
-    requests.findOne.mockResolvedValue(request);
+    mockRequest(request);
 
     await expect(
       service.transition(request.id, 'actor-id', Role.TU, 'approve'),
@@ -89,7 +144,7 @@ describe('LoanRequestsService approval authority', () => {
       status: LoanRequestStatus.DIPROSES_BAUM,
       rejectionReason: null,
     };
-    requests.findOne.mockResolvedValue(request);
+    mockRequest(request);
 
     await expect(
       service.transition(request.id, 'actor-id', Role.BAUM_STAFF, 'reject'),
