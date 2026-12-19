@@ -12,6 +12,7 @@ import { LoanRequestItem } from './src/loan-requests/entities/loan-request-item.
 import { LoanDocument } from './src/loan-requests/entities/loan-document.entity';
 import { LoanRequestStatusHistory } from './src/loan-requests/entities/loan-request-status-history.entity';
 import { StockMovement } from './src/stock/entities/stock-movement.entity';
+import { Notification } from './src/notifications/entities/notification.entity';
 
 /**
  * DataSource untuk TypeORM CLI.
@@ -26,7 +27,7 @@ export default new DataSource({
   username: process.env.DB_USERNAME ?? 'root',
   password: process.env.DB_PASSWORD ?? '',
   database: process.env.DB_DATABASE ?? 'peminjaman_ukri',
-  entities: [User, Faculty, Program, Room, Lab, Item, LoanRequest, LoanRequestItem, LoanDocument, LoanRequestStatusHistory, StockMovement],
+  entities: [User, Faculty, Program, Room, Lab, Item, LoanRequest, LoanRequestItem, LoanDocument, LoanRequestStatusHistory, StockMovement, Notification],
   migrations: ['src/database/migrations/*.ts'],
   synchronize: false,
 });
