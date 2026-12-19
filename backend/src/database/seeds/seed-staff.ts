@@ -21,11 +21,13 @@ import { Role } from '../../../src/common/enums/role.enum';
 
 const BCRYPT_SALT_ROUNDS = 12;
 
+type StaffSeedAccount = Partial<User> & { legacyEmail?: string };
+
 /**
  * Daftar akun staf yang akan di-seed.
  * Sesuaikan dengan data nyata sebelum menjalankan di server.
  */
-const STAFF_ACCOUNTS: Array<Partial<User>> = [
+const STAFF_ACCOUNTS: StaffSeedAccount[] = [
   // ── TU Fakultas ─────────────────────────────────────────────────────────────
   {
     email: 'tu.fiksi@ukri.ac.id',
@@ -46,12 +48,58 @@ const STAFF_ACCOUNTS: Array<Partial<User>> = [
     nim: null,
   },
   {
-    email: 'tu.fekon@ukri.ac.id',
+    email: 'tu.fasos@ukri.ac.id',
     password: 'GantiPassword1!',
-    namaLengkap: 'Staf TU Fakultas Ekonomi',
+    namaLengkap: 'Staf TU FASOS',
+    role: Role.TU,
+    // UUID FASOS dari seed-faculties.ts untuk pengembangan lokal.
+    fakultasId: 'a1000000-0000-4000-8000-000000000003',
+    nim: null,
+  },
+  {
+    email: 'tu.fe@ukri.ac.id',
+    legacyEmail: 'tu.fekon@ukri.ac.id',
+    password: 'GantiPassword1!',
+    namaLengkap: 'Staf TU FE',
     role: Role.TU,
     // UUID FE dari seed-faculties.ts untuk pengembangan lokal.
     fakultasId: 'a1000000-0000-4000-8000-000000000004',
+    nim: null,
+  },
+  {
+    email: 'tu.paperta@ukri.ac.id',
+    password: 'GantiPassword1!',
+    namaLengkap: 'Staf TU PAPERTA',
+    role: Role.TU,
+    // UUID PAPERTA dari seed-faculties.ts untuk pengembangan lokal.
+    fakultasId: 'a1000000-0000-4000-8000-000000000005',
+    nim: null,
+  },
+  {
+    email: 'tu.ftsp@ukri.ac.id',
+    password: 'GantiPassword1!',
+    namaLengkap: 'Staf TU FTSP',
+    role: Role.TU,
+    // UUID FTSP dari seed-faculties.ts untuk pengembangan lokal.
+    fakultasId: 'a1000000-0000-4000-8000-000000000006',
+    nim: null,
+  },
+  {
+    email: 'tu.fmipa@ukri.ac.id',
+    password: 'GantiPassword1!',
+    namaLengkap: 'Staf TU FMIPA',
+    role: Role.TU,
+    // UUID FMIPA dari seed-faculties.ts untuk pengembangan lokal.
+    fakultasId: 'a1000000-0000-4000-8000-000000000007',
+    nim: null,
+  },
+  {
+    email: 'tu.hukum@ukri.ac.id',
+    password: 'GantiPassword1!',
+    namaLengkap: 'Staf TU Fakultas Hukum',
+    role: Role.TU,
+    // UUID Fakultas Hukum dari seed-faculties.ts untuk pengembangan lokal.
+    fakultasId: 'a1000000-0000-4000-8000-000000000008',
     nim: null,
   },
   // ── BAUM Staff ───────────────────────────────────────────────────────────────
@@ -101,26 +149,47 @@ async function seed(): Promise<void> {
   console.log('🌱  Memulai seed akun staf...\n');
 
   for (const account of STAFF_ACCOUNTS) {
+    const { legacyEmail, ...accountData } = account;
     const existing = await usersRepo.findOne({
-      where: { email: account.email },
+      where: { email: accountData.email },
     });
 
     if (existing) {
-      if (existing.role === Role.TU && existing.fakultasId?.startsWith('GANTI_DENGAN_UUID_') && account.fakultasId) {
-        existing.fakultasId = account.fakultasId;
+      if (existing.role === Role.TU && existing.fakultasId?.startsWith('GANTI_DENGAN_UUID_') && accountData.fakultasId) {
+        existing.fakultasId = accountData.fakultasId;
         await usersRepo.save(existing);
-        console.log(`Diperbarui cakupan fakultas seed: ${account.email}`);
+        console.log(`Diperbarui cakupan fakultas seed: ${accountData.email}`);
         continue;
       }
-      console.log(`⏭️   Di-skip (sudah ada): ${account.email}`);
+      console.log(`⏭️   Di-skip (sudah ada): ${accountData.email}`);
       continue;
     }
 
-    const hashed = await bcrypt.hash(account.password!, BCRYPT_SALT_ROUNDS);
+    if (legacyEmail) {
+      const legacy = await usersRepo.findOne({
+        where: { email: legacyEmail },
+      });
+
+      if (
+        legacy &&
+        legacy.role === Role.TU &&
+        legacy.fakultasId === accountData.fakultasId
+      ) {
+        legacy.email = accountData.email!;
+        legacy.namaLengkap = accountData.namaLengkap!;
+        await usersRepo.save(legacy);
+        console.log(
+          `🔄  Diperbarui [${accountData.role}]: ${legacyEmail} -> ${accountData.email} (${accountData.namaLengkap})`,
+        );
+        continue;
+      }
+    }
+
+    const hashed = await bcrypt.hash(accountData.password!, BCRYPT_SALT_ROUNDS);
     await usersRepo.save(
-      usersRepo.create({ ...account, password: hashed }),
+      usersRepo.create({ ...accountData, password: hashed }),
     );
-    console.log(`✅  Dibuat [${account.role}]: ${account.email}`);
+    console.log(`✅  Dibuat [${accountData.role}]: ${accountData.email}`);
   }
 
   console.log('\n🎉  Seed selesai.');
