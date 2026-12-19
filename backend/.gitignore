@@ -50,6 +50,9 @@ lerna-debug.log*
 .temp
 .tmp
 
+# Private uploaded documents (must never be committed)
+/storage/private/
+
 # Runtime data
 pids
 *.pid
