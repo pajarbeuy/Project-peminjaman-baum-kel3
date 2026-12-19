@@ -5,6 +5,7 @@
 - Gunakan JWT sesuai implementasi yang ada; jangan menaruh token/secret di source control.
 - Terapkan role-based access control di backend untuk User, TU, BAUM Staff, Kabag Umum, dan Kabiro sesuai hak yang ditetapkan.
 - TU hanya dapat memverifikasi pengajuan dari fakultas asal peminjam.
+- Hanya `MAHASISWA` yang boleh membuat draft, mengunggah dokumen, dan mengirim pengajuan peminjaman; tegakkan di controller dan service backend.
 - User hanya boleh membaca/mengubah data miliknya sesuai status pengajuan.
 - Keputusan akhir approve/reject hanya Kabag Umum.
 - Kabiro menerima pemberitahuan/acknowledgement sesuai SRS; jangan memberinya approval akhir tanpa keputusan resmi.

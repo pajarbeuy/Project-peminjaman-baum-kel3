@@ -271,8 +271,31 @@ Jika berhasil, status berubah menjadi `DIAJUKAN`.
 |---|---|---|
 | `POST /loan-requests/{id}/verify-tu` | `TU` | `DIAJUKAN → DIVERIFIKASI_TU` |
 | `POST /loan-requests/{id}/process-baum` | `BAUM_STAFF` | `DIVERIFIKASI_TU → DIPROSES_BAUM` |
-| `POST /loan-requests/{id}/approve` | `KABAG_UMUM` | `DIPROSES_BAUM → DISETUJUI` |
+| `POST /loan-requests/{id}/approve` | `BAUM_STAFF`, `KABAG_UMUM` | `DIPROSES_BAUM → DISETUJUI` |
 | `POST /loan-requests/{id}/reject` | `TU`, `BAUM_STAFF`, `KABAG_UMUM` | status aktif → `DITOLAK` |
+
+### Verifikasi tahap pertama oleh TU
+
+```http
+GET /loan-requests/tu/faculty
+Authorization: Bearer ACCESS_TOKEN
+```
+
+Hanya `TU`. Respons berisi pengajuan mahasiswa (selain draft) dari fakultas yang tercatat pada profil TU, ringkasan identitas peminjam, kelengkapan dokumen, dan rincian barang. Pengajuan yang dapat diputuskan TU tetap dibatasi ke status `DIAJUKAN`. Fakultas diambil dari akun TU di database; klien tidak dapat meminta fakultas lain.
+
+```http
+GET /loan-requests/{id}/documents/{documentId}
+GET /loan-requests/{id}/status-history
+Authorization: Bearer ACCESS_TOKEN
+```
+
+Kedua endpoint hanya tersedia untuk `TU` dan memeriksa fakultas peminjam. Endpoint dokumen mengirimkan berkas privat sebagai unduhan. Riwayat status mengembalikan perubahan status, aktor, role aktor, alasan, dan waktu.
+
+`POST /loan-requests/{id}/verify-tu` menyetujui verifikasi tahap pertama. Backend memastikan pengajuan berasal dari fakultas TU, berstatus `DIAJUKAN`, data peminjam mahasiswa memiliki nama/NIM/fakultas, serta berkas surat Bidang 3, biodata, dan KTM tersedia. Jika lolos, status berubah menjadi `DIVERIFIKASI_TU` agar dapat diproses BAUM. TU hanya dapat menolak pengajuan `DIAJUKAN` dari fakultasnya sendiri; body penolakan wajib berisi `alasan`. Akses pengajuan lintas fakultas menghasilkan HTTP `403`.
+
+Hanya role `MAHASISWA` yang boleh membuat draft (`POST /loan-requests`), mengunggah dokumen (`POST /loan-requests/{id}/documents`), dan mengirim pengajuan (`POST /loan-requests/{id}/submit`). Role `TU`, `BAUM_STAFF`, `KABAG_UMUM`, dan `KABIRO` mendapat HTTP `403` pada tindakan tersebut. Staff tetap menggunakan endpoint verifikasi/persetujuan sesuai role.
+
+Riwayat yang dapat ditampilkan mencakup perubahan status sejak migration riwayat dijalankan. Pengajuan lama tidak memiliki jejak historis sebelum migration karena data sebelumnya hanya menyimpan status terkini.
 
 Body penolakan:
 
