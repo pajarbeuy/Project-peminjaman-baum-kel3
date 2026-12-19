@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { apiRequest } from './services/api'
+import StaffProfile from './StaffProfile'
 import './SprintTwo.css'
 
 type User = { namaLengkap: string; role: string }
@@ -9,7 +10,7 @@ type Room = { id: string; kode: string; lantai: number; nomor: number }
 type Lab = { id: string; kode: string; nama: string; pengelola: string | null }
 type Item = { id: string; kode: string; nama: string; kategori: string; totalStok: number; jumlahDipinjam: number; stokTersedia: number; isActive?: boolean }
 type Loan = { id: string; status: string }
-type Page = 'master' | 'availability' | 'booking'
+type Page = 'master' | 'availability' | 'booking' | 'profile'
 type ResourceState<T> = { data: T[]; loading: boolean; error: string }
 type DocumentKind = 'SURAT_BIDANG_3' | 'KTM' | 'BIODATA_ORMAWA'
 
@@ -189,5 +190,5 @@ function NewLoan() {
 
 export default function SprintTwo({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [page, setPage] = useState<Page>('master')
-  return <main className="st-layout"><aside className="st-sidebar"><div className="st-brand"><span className="st-brand-mark">U</span><div><strong>UKRI</strong><small>Sarana &amp; Prasarana</small></div></div><nav className="st-nav" aria-label="Navigasi utama"><button className={page === 'master' ? 'is-active' : ''} onClick={() => setPage('master')}>Data master</button><button className={page === 'availability' ? 'is-active' : ''} onClick={() => setPage('availability')}>Ketersediaan</button><button className={page === 'booking' ? 'is-active' : ''} onClick={() => setPage('booking')}>Ajukan peminjaman</button></nav><div className="st-account"><span>{user.namaLengkap}</span><small>{user.role}</small><button className="st-signout" onClick={onLogout}>Keluar</button></div></aside><div className="st-content">{page === 'master' ? <MasterData /> : page === 'availability' ? <Availability /> : <NewLoan />}</div></main>
+  return <main className="st-layout"><aside className="st-sidebar"><div className="st-brand"><span className="st-brand-mark">U</span><div><strong>UKRI</strong><small>Sarana &amp; Prasarana</small></div></div><nav className="st-nav" aria-label="Navigasi utama"><button className={page === 'master' ? 'is-active' : ''} onClick={() => setPage('master')}>Data master</button><button className={page === 'availability' ? 'is-active' : ''} onClick={() => setPage('availability')}>Ketersediaan</button><button className={page === 'booking' ? 'is-active' : ''} onClick={() => setPage('booking')}>Ajukan peminjaman</button><button className={page === 'profile' ? 'is-active' : ''} onClick={() => setPage('profile')}>Profil saya</button></nav><div className="st-account"><span>{user.namaLengkap}</span><small>{user.role}</small><button className="st-signout" onClick={onLogout}>Keluar</button></div></aside><div className="st-content">{page === 'master' ? <MasterData /> : page === 'availability' ? <Availability /> : page === 'profile' ? <StaffProfile /> : <NewLoan />}</div></main>
 }
