@@ -1,5 +1,14 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { apiRequest } from './services/api'
+import LoanApprovalPanel from './components/LoanApprovalPanel'
+import StudentLoanHistory from './components/StudentLoanHistory'
+import { getApprovalNavLabel, isStaffReviewerRole } from './utils/loanApproval'
+import {
+  buildStudentNotifications,
+  getStudentStorageKey,
+  readStoredNotificationKeys,
+  type StudentLoanRequest,
+} from './utils/studentLoanHistory'
 import './SprintTwo.css'
 
 type User = { namaLengkap: string; role: string }
@@ -10,7 +19,7 @@ type Room = { id: string; kode: string; lantai: number; nomor: number; isActive?
 type Lab = { id: string; kode: string; nama: string; pengelola: string | null }
 type Item = { id: string; kode: string; nama: string; kategori: string; totalStok: number; jumlahDipinjam: number; stokTersedia: number; isActive?: boolean }
 type Loan = { id: string; status: string }
-type Page = 'master' | 'availability' | 'booking'
+type Page = 'master' | 'availability' | 'booking' | 'history' | 'approvals'
 type ResourceState<T> = { data: T[]; loading: boolean; error: string }
 type DocumentKind = 'SURAT_BIDANG_3' | 'KTM' | 'BIODATA_ORMAWA'
 
@@ -405,7 +414,15 @@ function Availability({ onProceedToBooking }: { onProceedToBooking?: (roomId: st
   )
 }
 
-function NewLoan({ user, defaultRoomId = '' }: { user: User; defaultRoomId?: string }) {
+function NewLoan({
+  user,
+  defaultRoomId = '',
+  onViewHistory,
+}: {
+  user: User
+  defaultRoomId?: string
+  onViewHistory?: () => void
+}) {
   const rooms = useResource<Room>('/rooms')
   const labs = useResource<Lab>('/labs')
   const items = useResource<Item>('/items')
@@ -487,7 +504,24 @@ function NewLoan({ user, defaultRoomId = '' }: { user: User; defaultRoomId?: str
   }
 
   if (!isStudent) return <section className="st-page"><div className="st-alert" role="alert">Hanya mahasiswa yang dapat mengajukan peminjaman.</div></section>
-  if (success) return <section className="st-page"><div className="st-success"><span className="st-success-icon">✓</span><p className="st-kicker">PENGAJUAN TERKIRIM</p><h1>Pengajuan berhasil dikirim</h1><p>Status: <strong>{success.status}</strong></p><p className="st-muted">ID pengajuan: {success.id}</p></div></section>
+  if (success) return (
+    <section className="st-page">
+      <div className="st-success">
+        <span className="st-success-icon">✓</span>
+        <p className="st-kicker">PENGAJUAN TERKIRIM</p>
+        <h1>Pengajuan berhasil dikirim</h1>
+        <p>Status: <strong>{success.status}</strong></p>
+        <p className="st-muted">ID pengajuan: {success.id}</p>
+        {onViewHistory && (
+          <div className="st-success-actions">
+            <button type="button" className="st-button" onClick={onViewHistory}>
+              Lihat riwayat peminjaman
+            </button>
+          </div>
+        )}
+      </div>
+    </section>
+  )
   return (
     <section className="st-page">
       <div className="st-heading">
@@ -875,10 +909,41 @@ function NewLoan({ user, defaultRoomId = '' }: { user: User; defaultRoomId?: str
 
 
 export default function SprintTwo({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const [page, setPage] = useState<Page>('master')
   const canBorrow = user.role === 'MAHASISWA'
-  const visiblePage = page === 'booking' && !canBorrow ? 'master' : page
+  const canReview = isStaffReviewerRole(user.role)
+  const [page, setPage] = useState<Page>(() => (canReview ? 'approvals' : 'master'))
+  const [unreadNotifications, setUnreadNotifications] = useState(0)
   const [preselectedRoomId, setPreselectedRoomId] = useState<string>('')
+  const visiblePage: Page =
+    (page === 'booking' || page === 'history') && !canBorrow
+      ? canReview ? 'approvals' : 'master'
+      : page === 'approvals' && !canReview
+        ? 'master'
+        : page
+
+  useEffect(() => {
+    if (!canBorrow) return
+    const controller = new AbortController()
+    const storageKey = getStudentStorageKey(user.namaLengkap)
+    void Promise.resolve()
+      .then(() => {
+        if (controller.signal.aborted) return undefined
+        return apiRequest<StudentLoanRequest[]>('/loan-requests/mine', { signal: controller.signal })
+      })
+      .then((loans) => {
+        if (!loans || controller.signal.aborted) return
+        const readKeys = readStoredNotificationKeys(storageKey)
+        const emptyLookup = { rooms: new Map(), labs: new Map() }
+        const unread = buildStudentNotifications(loans, readKeys, emptyLookup).filter(
+          (entry) => entry.unread,
+        ).length
+        setUnreadNotifications(unread)
+      })
+      .catch(() => {
+        // Kegagalan fetch badge latar belakang tidak menghalangi navigasi.
+      })
+    return () => controller.abort()
+  }, [canBorrow, user.namaLengkap])
 
   return (
     <main className="st-layout">
@@ -891,6 +956,14 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
           </div>
         </div>
         <nav className="st-nav" aria-label="Navigasi utama">
+          {canReview && (
+            <button
+              className={visiblePage === 'approvals' ? 'is-active' : ''}
+              onClick={() => setPage('approvals')}
+            >
+              {getApprovalNavLabel(user.role)}
+            </button>
+          )}
           <button
             className={visiblePage === 'master' ? 'is-active' : ''}
             onClick={() => setPage('master')}
@@ -911,6 +984,22 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
               Ajukan peminjaman
             </button>
           )}
+          {canBorrow && (
+            <button
+              className={`st-nav-with-badge${visiblePage === 'history' ? ' is-active' : ''}`}
+              onClick={() => setPage('history')}
+            >
+              <span>Riwayat peminjaman</span>
+              {unreadNotifications > 0 && (
+                <span
+                  className="st-nav-badge"
+                  aria-label={`${unreadNotifications} notifikasi belum dibaca`}
+                >
+                  {unreadNotifications}
+                </span>
+              )}
+            </button>
+          )}
         </nav>
         <div className="st-account">
           <span>{user.namaLengkap}</span>
@@ -919,7 +1008,15 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
         </div>
       </aside>
       <div className="st-content">
-        {visiblePage === 'master' ? (
+        {visiblePage === 'approvals' ? (
+          <LoanApprovalPanel user={user} />
+        ) : visiblePage === 'history' ? (
+          <StudentLoanHistory
+            user={user}
+            onNewLoan={() => setPage('booking')}
+            onUnreadCountChange={setUnreadNotifications}
+          />
+        ) : visiblePage === 'master' ? (
           <MasterData />
         ) : visiblePage === 'availability' ? (
           <Availability
@@ -929,7 +1026,12 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
             } : undefined}
           />
         ) : (
-          <NewLoan key={preselectedRoomId || 'new-loan'} user={user} defaultRoomId={preselectedRoomId} />
+          <NewLoan
+            key={preselectedRoomId || 'new-loan'}
+            user={user}
+            defaultRoomId={preselectedRoomId}
+            onViewHistory={() => setPage('history')}
+          />
         )}
       </div>
     </main>
