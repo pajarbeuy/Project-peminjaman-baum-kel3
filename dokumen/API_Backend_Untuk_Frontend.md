@@ -278,10 +278,11 @@ Jika berhasil, status berubah menjadi `DIAJUKAN`.
 
 ```http
 GET /loan-requests/tu/faculty
+GET /loan-requests/tu/faculty/{id}
 Authorization: Bearer ACCESS_TOKEN
 ```
 
-Hanya `TU`. Respons berisi pengajuan mahasiswa (selain draft) dari fakultas yang tercatat pada profil TU, ringkasan identitas peminjam, kelengkapan dokumen, dan rincian barang. Pengajuan yang dapat diputuskan TU tetap dibatasi ke status `DIAJUKAN`. Fakultas diambil dari akun TU di database; klien tidak dapat meminta fakultas lain.
+Hanya `TU`. Respons daftar berisi pengajuan mahasiswa (selain draft) dari fakultas yang tercatat pada profil TU, lengkap dengan ringkasan identitas peminjam (termasuk `namaFakultas` dan `namaProgram`), detail `ruang` atau `laboratorium`, `kelengkapanBerkas`, metadata `dokumen` (tanpa path penyimpanan), dan rincian `barang` (termasuk `kategori`). Endpoint detail `GET /loan-requests/tu/faculty/{id}` menambahkan `riwayatStatus` (beserta `actorName`) untuk membaca laporan lengkap sebelum verifikasi. Pengajuan yang dapat diputuskan TU tetap dibatasi ke status `DIAJUKAN`. Fakultas diambil dari akun TU di database; klien tidak dapat meminta fakultas lain.
 
 ```http
 GET /loan-requests/{id}/documents/{documentId}
@@ -291,7 +292,29 @@ Authorization: Bearer ACCESS_TOKEN
 
 Kedua endpoint hanya tersedia untuk `TU` dan memeriksa fakultas peminjam. Endpoint dokumen mengirimkan berkas privat sebagai unduhan. Riwayat status mengembalikan perubahan status, aktor, role aktor, alasan, dan waktu.
 
-`POST /loan-requests/{id}/verify-tu` menyetujui verifikasi tahap pertama. Backend memastikan pengajuan berasal dari fakultas TU, berstatus `DIAJUKAN`, data peminjam mahasiswa memiliki nama/NIM/fakultas, serta berkas surat Bidang 3, biodata, dan KTM tersedia. Jika lolos, status berubah menjadi `DIVERIFIKASI_TU` agar dapat diproses BAUM. TU hanya dapat menolak pengajuan `DIAJUKAN` dari fakultasnya sendiri; body penolakan wajib berisi `alasan`. Akses pengajuan lintas fakultas menghasilkan HTTP `403`.
+`POST /loan-requests/{id}/verify-tu` menyetujui verifikasi tahap pertama. Backend memastikan pengajuan berasal dari fakultas TU, berstatus `DIAJUKAN`, data peminjam mahasiswa memiliki nama/NIM/fakultas, serta berkas surat Bidang 3, biodata, dan KTM tersedia. Jika lolos, status berubah menjadi `DIVERIFIKASI_TU` agar otomatis masuk ke antrean BAUM. TU hanya dapat menolak pengajuan `DIAJUKAN` dari fakultasnya sendiri; body penolakan wajib berisi `alasan`. Akses pengajuan lintas fakultas menghasilkan HTTP `403`.
+
+### Antrean dan pemeriksaan laporan oleh BAUM
+
+```http
+GET /loan-requests/baum
+GET /loan-requests/baum?status=DIVERIFIKASI_TU
+GET /loan-requests/baum/{id}
+GET /loan-requests/baum/{id}/status-history
+GET /loan-requests/baum/{id}/documents/{documentId}
+Authorization: Bearer ACCESS_TOKEN
+```
+
+Tersedia untuk `BAUM_STAFF`, `KABAG_UMUM`, dan `KABIRO`. Daftar hanya menampilkan pengajuan yang telah melewati verifikasi TU (`DIVERIFIKASI_TU`, `DIPROSES_BAUM`, `DISETUJUI`, `DIKELUARKAN`, `SELESAI`, serta `DITOLAK` yang pernah diverifikasi TU atau ditolak oleh BAUM/Kabag Umum). Pengajuan `DRAFT`, `DIAJUKAN`, atau yang ditolak pada tahap TU tidak ditampilkan (`403` pada akses detail/riwayat/dokumen, `400` jika query `status` memakai nilai tidak valid).
+
+Struktur respons `GET /loan-requests/baum` dan `GET /loan-requests/baum/{id}` sama seperti endpoint TU (`peminjam`, `ruang`/`laboratorium`, `kelengkapanBerkas`, `dokumen`, `barang`, serta `riwayatStatus` pada endpoint detail).
+
+Validasi penolakan (`POST /loan-requests/{id}/reject`) juga dibatasi per tahap:
+- `TU`: hanya `DIAJUKAN` (dalam fakultas sendiri).
+- `BAUM_STAFF`: hanya `DIVERIFIKASI_TU` atau `DIPROSES_BAUM`.
+- `KABAG_UMUM`: hanya `DIPROSES_BAUM`.
+
+Semua penolakan wajib menyertakan `alasan`.
 
 Hanya role `MAHASISWA` yang boleh membuat draft (`POST /loan-requests`), mengunggah dokumen (`POST /loan-requests/{id}/documents`), dan mengirim pengajuan (`POST /loan-requests/{id}/submit`). Role `TU`, `BAUM_STAFF`, `KABAG_UMUM`, dan `KABIRO` mendapat HTTP `403` pada tindakan tersebut. Staff tetap menggunakan endpoint verifikasi/persetujuan sesuai role.
 

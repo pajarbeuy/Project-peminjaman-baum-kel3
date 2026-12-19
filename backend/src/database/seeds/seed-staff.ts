@@ -28,6 +28,15 @@ const BCRYPT_SALT_ROUNDS = 12;
 const STAFF_ACCOUNTS: Array<Partial<User>> = [
   // ── TU Fakultas ─────────────────────────────────────────────────────────────
   {
+    email: 'tu.fiksi@ukri.ac.id',
+    password: 'GantiPassword1!',
+    namaLengkap: 'Staf TU Fakultas Fiksi',
+    role: Role.TU,
+    // UUID Fakultas Fiksi dari seed-faculties.ts untuk pengembangan lokal.
+    fakultasId: 'a1000000-0000-4000-8000-000000000001',
+    nim: null,
+  },
+  {
     email: 'tu.fti@ukri.ac.id',
     password: 'GantiPassword1!',
     namaLengkap: 'Staf TU Fakultas Teknik & Informatika',
