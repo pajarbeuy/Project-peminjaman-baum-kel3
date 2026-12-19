@@ -239,7 +239,7 @@ Seeder akun staf tersedia melalui:
 npm run seed:staff
 ```
 
-Password default dan placeholder fakultas pada seeder staf wajib disesuaikan sebelum digunakan pada lingkungan selain pengembangan lokal. Jangan commit secret atau password nyata.
+Password default wajib diganti di luar pengembangan lokal. Cakupan TU pada seeder memakai ID fakultas fixture dari `seed-faculties.ts`; gunakan ID fakultas sebenarnya pada lingkungan lain. Seeder dapat memperbaiki ID placeholder TU lama, tetapi tidak menimpa cakupan fakultas yang sudah valid. Jangan commit secret atau password nyata.
 
 ## Verifikasi yang Sudah Dilakukan
 

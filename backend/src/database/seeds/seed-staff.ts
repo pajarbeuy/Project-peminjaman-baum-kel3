@@ -32,8 +32,8 @@ const STAFF_ACCOUNTS: Array<Partial<User>> = [
     password: 'GantiPassword1!',
     namaLengkap: 'Staf TU Fakultas Teknik & Informatika',
     role: Role.TU,
-    // PENTING: Ganti dengan UUID fakultas nyata dari tabel fakultas
-    fakultasId: 'GANTI_DENGAN_UUID_FAKULTAS_FTI',
+    // UUID Fakultas FTI dari seed-faculties.ts untuk pengembangan lokal.
+    fakultasId: 'a1000000-0000-4000-8000-000000000002',
     nim: null,
   },
   {
@@ -41,7 +41,8 @@ const STAFF_ACCOUNTS: Array<Partial<User>> = [
     password: 'GantiPassword1!',
     namaLengkap: 'Staf TU Fakultas Ekonomi',
     role: Role.TU,
-    fakultasId: 'GANTI_DENGAN_UUID_FAKULTAS_FEKON',
+    // UUID FE dari seed-faculties.ts untuk pengembangan lokal.
+    fakultasId: 'a1000000-0000-4000-8000-000000000004',
     nim: null,
   },
   // ── BAUM Staff ───────────────────────────────────────────────────────────────
@@ -96,6 +97,12 @@ async function seed(): Promise<void> {
     });
 
     if (existing) {
+      if (existing.role === Role.TU && existing.fakultasId?.startsWith('GANTI_DENGAN_UUID_') && account.fakultasId) {
+        existing.fakultasId = account.fakultasId;
+        await usersRepo.save(existing);
+        console.log(`Diperbarui cakupan fakultas seed: ${account.email}`);
+        continue;
+      }
       console.log(`⏭️   Di-skip (sudah ada): ${account.email}`);
       continue;
     }

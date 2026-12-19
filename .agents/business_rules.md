@@ -13,6 +13,7 @@ Dokumen ini merangkum aturan bisnis dari SRS yang tersedia. Jika SRS diperbarui,
 - **BR-08:** Surat izin Bidang 3 adalah prasyarat; sistem menerima dokumen yang telah diterbitkan, bukan menerbitkan izin itu.
 - **BR-09:** Serah-terima/pengeluaran dan pengembalian wajib dicatat oleh staf BAUM.
 - **BR-10:** Surat persetujuan PDF dibuat otomatis setelah persetujuan sesuai alur SRS; detail template perlu validasi.
+- **BR-11:** Hanya role `MAHASISWA` yang dapat membuat draft, mengunggah dokumen, dan mengirim pengajuan peminjaman. Role staf hanya menjalankan verifikasi/persetujuan sesuai kewenangan dan tidak dapat bertindak sebagai peminjam. Sumber: keputusan kebutuhan pengguna, 2026-12-04.
 
 ## Alur status yang harus dijaga
 Alur inti yang muncul dalam SRS:
@@ -43,3 +44,4 @@ Catatan: daftar status pada beberapa bagian SRS tidak sepenuhnya seragam. Sebelu
 - SRS menyebut batas waktu menunggu keputusan akan ditentukan universitas, tetapi nilainya belum tersedia.
 - Kanal notifikasi tambahan di luar notifikasi aplikasi belum diputuskan.
 - Template surat PDF belum final.
+- Permintaan alur surat internal yang disetujui/ditandatangani staf sebelum BAUM menyetujui pengajuan perlu keputusan: BR-08 menetapkan surat izin Bidang 3 sebagai dokumen eksternal yang telah diterbitkan, BR-10 menyatakan surat persetujuan dibuat setelah approval, dan BR-04 menetapkan Kabag Umum sebagai pengambil keputusan akhir. Tetapkan jenis surat, pihak yang menyetujui/menandatangani, serta posisi BAUM dan Kabag dalam alur sebelum mengubah state machine atau model data.
