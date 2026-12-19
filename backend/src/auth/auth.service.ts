@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
+import { createHash } from 'node:crypto';
 import * as bcrypt from 'bcryptjs';
 import { UsersService } from '../users/users.service';
 import { RegisterDto } from './dto/register.dto';
@@ -122,7 +123,7 @@ export class AuthService {
     }
 
     const isRefreshTokenValid = await bcrypt.compare(
-      refreshTokenFromRequest,
+      this.digestRefreshToken(refreshTokenFromRequest),
       user.hashedRefreshToken,
     );
     if (!isRefreshTokenValid) {
@@ -164,9 +165,9 @@ export class AuthService {
       }),
     ]);
 
-    // Simpan hash refresh token di DB (plaintext TIDAK disimpan)
+    // Pre-hash SHA-256 (64 char) agar tidak terpotong batas 72 byte bcrypt, lalu hash bcrypt
     const hashedRefreshToken = await bcrypt.hash(
-      refreshToken,
+      this.digestRefreshToken(refreshToken),
       BCRYPT_SALT_ROUNDS,
     );
     await this.usersService.updateRefreshToken(userId, hashedRefreshToken);
@@ -188,5 +189,9 @@ export class AuthService {
         createdAt: user.createdAt,
       },
     };
+  }
+
+  private digestRefreshToken(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
   }
 }
