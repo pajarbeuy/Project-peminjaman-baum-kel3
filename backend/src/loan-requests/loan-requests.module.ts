@@ -10,8 +10,27 @@ import { LoanRequestStatusHistory } from './entities/loan-request-status-history
 import { StockMovement } from '../stock/entities/stock-movement.entity';
 import { User } from '../users/entities/user.entity';
 import { Faculty } from '../faculties/entities/faculty.entity';
+import { Program } from '../programs/entities/program.entity';
 import { LoanRequestsController } from './loan-requests.controller';
 import { LoanRequestsService } from './loan-requests.service';
 
-@Module({ imports: [TypeOrmModule.forFeature([LoanRequest, LoanRequestItem, LoanDocument, LoanRequestStatusHistory, StockMovement, Item, Room, Lab, User, Faculty])], controllers: [LoanRequestsController], providers: [LoanRequestsService] })
+@Module({
+  imports: [
+    TypeOrmModule.forFeature([
+      LoanRequest,
+      LoanRequestItem,
+      LoanDocument,
+      LoanRequestStatusHistory,
+      StockMovement,
+      Item,
+      Room,
+      Lab,
+      User,
+      Faculty,
+      Program,
+    ]),
+  ],
+  controllers: [LoanRequestsController],
+  providers: [LoanRequestsService],
+})
 export class LoanRequestsModule {}

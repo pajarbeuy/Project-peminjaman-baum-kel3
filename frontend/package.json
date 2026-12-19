@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "test": "node test/availability.qa.test.mjs",
+    "test": "node --test test/availability.qa.test.mjs test/loan-approval.test.mjs test/student-loan-history.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
