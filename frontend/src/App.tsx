@@ -10,7 +10,7 @@ import {
 } from './utils/security'
 import './App.css'
 
-type IconName = 'user' | 'lock' | 'eye' | 'arrow' | 'check' | 'mail' | 'building'
+type IconName = 'user' | 'lock' | 'eye' | 'eyeOff' | 'arrow' | 'check' | 'mail' | 'building'
 type FacultyOption = { id: string; nama: string }
 type ProgramOption = { id: string; nama: string; fakultasId?: string }
 type AuthResponse = {
@@ -30,6 +30,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     user: <><circle cx="12" cy="8" r="4" /><path d="M5 21v-2a7 7 0 0 1 14 0v2" /></>,
     lock: <><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3" /></>,
     eye: <><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" /><circle cx="12" cy="12" r="2.5" /></>,
+    eyeOff: <><path d="M9.9 4.24A10.9 10.9 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-3.17 4.49" /><path d="M14.12 14.12a2.5 2.5 0 0 1-3.54-3.54" /><path d="M6.61 6.61A17.7 17.7 0 0 0 2 12s3.5 8 10 8a10.7 10.7 0 0 0 5.39-1.61" /><path d="m2 2 20 20" /></>,
     arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
     check: <path d="m5 12 4 4L19 6" />,
     mail: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
@@ -53,6 +54,7 @@ function App() {
   })
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [notice, setNotice] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [faculties, setFaculties] = useState<FacultyOption[]>([])
@@ -140,6 +142,7 @@ function App() {
     setMode(next)
     setNotice('')
     setShowPassword(false)
+    setShowConfirmPassword(false)
     setSelectedFacultyId('')
     setSelectedProgramId('')
   }
@@ -299,9 +302,9 @@ function App() {
 
             <label className="field-label" htmlFor="email">Email institusi<div className="input-wrap"><span className="input-icon"><Icon name="mail" /></span><input id="email" name="email" type="email" autoComplete="email" maxLength={254} placeholder="nama@ukri.ac.id" required /></div></label>
 
-            <label className="field-label" htmlFor="password">Kata sandi<div className="input-wrap"><span className="input-icon"><Icon name="lock" /></span><input id="password" name="password" type={showPassword ? 'text' : 'password'} autoComplete={isLogin ? 'current-password' : 'new-password'} placeholder="Masukkan kata sandi" minLength={8} maxLength={128} pattern={isLogin ? undefined : '(?=.*[A-Za-z])(?=.*\\d).+'} title="Minimal 8 karakter dan mengandung huruf serta angka." required /><button className="icon-button password-toggle" type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}><Icon name="eye" /></button></div></label>
+            <label className="field-label" htmlFor="password">Kata sandi<div className="input-wrap"><span className="input-icon"><Icon name="lock" /></span><input id="password" name="password" type={showPassword ? 'text' : 'password'} autoComplete={isLogin ? 'current-password' : 'new-password'} placeholder="Masukkan kata sandi" minLength={8} maxLength={128} pattern={isLogin ? undefined : '(?=.*[A-Za-z])(?=.*\\d).+'} title="Minimal 8 karakter dan mengandung huruf serta angka." required /><button className="icon-button password-toggle" type="button" onClick={() => setShowPassword(!showPassword)} aria-pressed={showPassword} aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}><Icon name={showPassword ? 'eyeOff' : 'eye'} /></button></div></label>
 
-            {!isLogin && <label className="field-label" htmlFor="confirm-password">Konfirmasi kata sandi<div className="input-wrap"><span className="input-icon"><Icon name="lock" /></span><input id="confirm-password" name="confirmPassword" type={showPassword ? 'text' : 'password'} autoComplete="new-password" placeholder="Ulangi kata sandi" minLength={8} maxLength={128} required /></div></label>}
+            {!isLogin && <label className="field-label" htmlFor="confirm-password">Konfirmasi kata sandi<div className="input-wrap"><span className="input-icon"><Icon name="lock" /></span><input id="confirm-password" name="confirmPassword" type={showConfirmPassword ? 'text' : 'password'} autoComplete="new-password" placeholder="Ulangi kata sandi" minLength={8} maxLength={128} required /><button className="icon-button password-toggle" type="button" onClick={() => setShowConfirmPassword(!showConfirmPassword)} aria-pressed={showConfirmPassword} aria-label={showConfirmPassword ? 'Sembunyikan konfirmasi kata sandi' : 'Tampilkan konfirmasi kata sandi'}><Icon name={showConfirmPassword ? 'eyeOff' : 'eye'} /></button></div></label>}
 
             {isLogin && <div className="form-options"><label className="remember"><input type="checkbox" name="remember" /><span>Ingat saya</span></label><button className="text-button" type="button" onClick={() => setNotice('Silakan hubungi administrator untuk bantuan pemulihan kata sandi.')}>Lupa kata sandi?</button></div>}
 
