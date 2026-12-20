@@ -12,6 +12,9 @@ import { RoomsModule } from './rooms/rooms.module';
 import { LabsModule } from './labs/labs.module';
 import { ItemsModule } from './items/items.module';
 import { LoanRequestsModule } from './loan-requests/loan-requests.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { DashboardModule } from './dashboard/dashboard.module';
+import { AuditModule } from './audit/audit.module';
 
 @Module({
   imports: [
@@ -45,6 +48,9 @@ import { LoanRequestsModule } from './loan-requests/loan-requests.module';
     LabsModule,
     ItemsModule,
     LoanRequestsModule,
+    NotificationsModule,
+    DashboardModule,
+    AuditModule,
   ],
   controllers: [AppController, HealthController],
   providers: [AppService],
