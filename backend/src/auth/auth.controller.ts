@@ -77,6 +77,7 @@ export class AuthController {
    * Perbarui access token menggunakan refresh token.
    * Menerapkan refresh token rotation: token lama diinvalidasi, pasangan baru diterbitkan.
    */
+  @Public()
   @UseGuards(JwtRefreshGuard)
   @Post('refresh')
   @HttpCode(HttpStatus.OK)

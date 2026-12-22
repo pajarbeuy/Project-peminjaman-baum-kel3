@@ -37,12 +37,14 @@ export class UsersService {
   }
 
   /**
-   * Cari user berdasarkan ID dan sertakan hashedRefreshToken (hanya untuk validasi refresh).
+   * Cari user berdasarkan ID dan sertakan hashedRefreshToken serta lastActivityAt
+   * (untuk validasi sesi dan refresh token).
    */
   async findByIdWithRefreshToken(id: string): Promise<User | null> {
     return this.usersRepository
       .createQueryBuilder('user')
       .addSelect('user.hashedRefreshToken')
+      .addSelect('user.lastActivityAt')
       .where('user.id = :id', { id })
       .getOne();
   }
@@ -56,13 +58,25 @@ export class UsersService {
   }
 
   /**
-   * Simpan hash refresh token ke DB. Dipanggil setelah token digenerate.
+   * Simpan hash refresh token ke DB beserta waktu aktivitas terakhir.
+   * Saat logout / auto-logout (hashedRefreshToken = null), lastActivityAt ikut dihapus.
    */
   async updateRefreshToken(
     userId: string,
     hashedRefreshToken: string | null,
+    lastActivityAt: Date | null = hashedRefreshToken ? new Date() : null,
   ): Promise<void> {
-    await this.usersRepository.update(userId, { hashedRefreshToken });
+    await this.usersRepository.update(userId, {
+      hashedRefreshToken,
+      lastActivityAt,
+    });
+  }
+
+  /**
+   * Perbarui waktu aktivitas terakhir user untuk sliding idle session timeout.
+   */
+  async touchLastActivity(userId: string, now: Date = new Date()): Promise<void> {
+    await this.usersRepository.update(userId, { lastActivityAt: now });
   }
 
   /**
