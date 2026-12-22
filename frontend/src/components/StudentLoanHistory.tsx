@@ -713,8 +713,10 @@ export default function StudentLoanHistory({
             )}
 
             <p className="st-note">
-              Rincian daftar barang, berkas yang diunggah, riwayat aktor per tahap, serta unduhan
-              surat persetujuan PDF belum tersedia pada endpoint <code>GET /loan-requests/mine</code>.
+              Rincian daftar barang, berkas yang diunggah, dan riwayat aktor per tahap belum
+              disertakan pada endpoint <code>GET /loan-requests/mine</code>. Untuk pengajuan
+              berstatus <strong>DISETUJUI</strong> atau setelahnya, surat persetujuan PDF dapat
+              diunduh melalui tombol di bawah (<code>GET /loan-requests/&#123;id&#125;/surat-pdf</code>).
             </p>
 
             {((isLoanEditableByStudent(selectedLoan.status) && onEditLoan) ||

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { apiDownload, apiRequest } from '../services/api'
+import { ApiError, apiDownload, apiRequest } from '../services/api'
 import {
   DOCUMENT_KIND_LABELS,
   STATUS_META,
@@ -23,6 +23,11 @@ import {
   type HandoverFilterTab,
 } from '../utils/handover'
 import type { ManualStatusTransitionPayload } from '../utils/notifications'
+import {
+  buildApprovalLetterFileMeta,
+  evaluateNfr02aLatency,
+  isSuratPdfEligible,
+} from '../utils/approvalLetterService'
 
 type PanelUser = {
   namaLengkap: string
@@ -75,6 +80,8 @@ export default function HandoverPanel({
 
   const [docBusyId, setDocBusyId] = useState<string | null>(null)
   const [docError, setDocError] = useState('')
+  const [suratPdfBusy, setSuratPdfBusy] = useState(false)
+  const [suratPdfNotice, setSuratPdfNotice] = useState<NoticeState | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -137,6 +144,8 @@ export default function HandoverPanel({
     setConfirmMode(null)
     setModalNotice(null)
     setDocError('')
+    setSuratPdfBusy(false)
+    setSuratPdfNotice(null)
   }, [submitting])
 
   useEffect(() => {
@@ -155,6 +164,8 @@ export default function HandoverPanel({
     setConfirmMode(null)
     setModalNotice(null)
     setDocError('')
+    setSuratPdfBusy(false)
+    setSuratPdfNotice(null)
     loadDetail(request.id)
   }
 
@@ -204,6 +215,78 @@ export default function HandoverPanel({
       setDocError(getErrorText(error))
     } finally {
       setDocBusyId(null)
+    }
+  }
+
+  async function handleSuratPdfAction(mode: 'preview' | 'download') {
+    if (!activeReport || !isSuratPdfEligible(activeReport.status)) return
+    const meta = buildApprovalLetterFileMeta(activeReport.id, activeReport.tanggalMulai)
+    setSuratPdfBusy(true)
+    setSuratPdfNotice(null)
+    const startedAt = performance.now()
+    try {
+      let endpointUsed = meta.primaryEndpoint
+      let file
+      try {
+        file = await apiDownload(meta.primaryEndpoint, meta.suggestedFilename)
+      } catch (primaryError) {
+        if (
+          primaryError instanceof ApiError
+          && (primaryError.status === 404 || primaryError.status === 405)
+        ) {
+          endpointUsed = meta.fallbackEndpoint
+          file = await apiDownload(meta.fallbackEndpoint, meta.suggestedFilename)
+        } else {
+          throw primaryError
+        }
+      }
+      const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
+      const nfr = evaluateNfr02aLatency(elapsedMs)
+      const objectUrl = URL.createObjectURL(file.blob)
+      if (mode === 'preview') {
+        const opened = window.open(objectUrl, '_blank', 'noopener,noreferrer')
+        if (!opened) {
+          const link = document.createElement('a')
+          link.href = objectUrl
+          link.download = file.filename
+          document.body.appendChild(link)
+          link.click()
+          link.remove()
+          URL.revokeObjectURL(objectUrl)
+          setSuratPdfNotice({
+            tone: 'success',
+            message: `Surat persetujuan PDF berhasil diunduh (${file.filename}) via ${endpointUsed} · ${nfr.label}.`,
+          })
+        } else {
+          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
+          setSuratPdfNotice({
+            tone: 'success',
+            message: `Surat persetujuan PDF berhasil dibuka (${file.filename}) via ${endpointUsed} · ${nfr.label}.`,
+          })
+        }
+      } else {
+        const link = document.createElement('a')
+        link.href = objectUrl
+        link.download = file.filename
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        URL.revokeObjectURL(objectUrl)
+        setSuratPdfNotice({
+          tone: 'success',
+          message: `Surat persetujuan PDF berhasil diunduh (${file.filename}) via ${endpointUsed} · ${nfr.label}.`,
+        })
+      }
+    } catch (error) {
+      setSuratPdfNotice({
+        tone: 'error',
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Surat persetujuan PDF belum dapat diambil dari server.',
+      })
+    } finally {
+      setSuratPdfBusy(false)
     }
   }
 
@@ -734,28 +817,65 @@ export default function HandoverPanel({
                     Checklist verifikasi wajib sebelum barang diserahkan
                   </legend>
                   <div className="st-verify-check-list">
-                    <label
-                      className={`st-verify-check-item${checklist.approvalLetterVerified ? ' is-checked' : ''}`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checklist.approvalLetterVerified}
-                        onChange={(event) =>
-                          setChecklist((current) => ({
-                            ...current,
-                            approvalLetterVerified: event.target.checked,
-                          }))
-                        }
-                      />
-                      <span>
-                        <strong>Surat persetujuan PDF telah diverifikasi</strong>
-                        <small>
-                          Cocokkan salinan/cetak surat persetujuan dengan ID pengajuan{' '}
-                          <code>{activeReport.id}</code> dan jadwal kegiatan. (Unduhan PDF otomatis
-                          belum tersedia dari backend.)
-                        </small>
-                      </span>
-                    </label>
+                    <div className="st-verify-check-item-wrap">
+                      <label
+                        className={`st-verify-check-item${checklist.approvalLetterVerified ? ' is-checked' : ''}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checklist.approvalLetterVerified}
+                          onChange={(event) =>
+                            setChecklist((current) => ({
+                              ...current,
+                              approvalLetterVerified: event.target.checked,
+                            }))
+                          }
+                        />
+                        <span>
+                          <strong>Surat persetujuan PDF telah diverifikasi</strong>
+                          <small>
+                            Unduh atau pratinjau surat persetujuan PDF resmi dari sistem (
+                            <code>GET /loan-requests/&#123;id&#125;/surat-pdf</code>), lalu cocokkan
+                            dengan ID pengajuan <code>{activeReport.id}</code> dan jadwal kegiatan.
+                          </small>
+                        </span>
+                      </label>
+                      <div className="st-row-actions" style={{ marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="st-button st-button-secondary"
+                          disabled={suratPdfBusy || submitting}
+                          onClick={() => void handleSuratPdfAction('preview')}
+                        >
+                          {suratPdfBusy ? 'Memuat…' : 'Pratinjau surat PDF'}
+                        </button>
+                        <button
+                          type="button"
+                          className="st-button st-button-secondary"
+                          disabled={suratPdfBusy || submitting}
+                          onClick={() => void handleSuratPdfAction('download')}
+                        >
+                          {suratPdfBusy ? 'Mengunduh…' : 'Unduh surat PDF'}
+                        </button>
+                      </div>
+                      {suratPdfNotice && (
+                        <div
+                          className={`st-notice-banner ${suratPdfNotice.tone === 'error' ? 'is-error' : 'is-success'}`}
+                          role={suratPdfNotice.tone === 'error' ? 'alert' : 'status'}
+                          style={{ marginTop: 8 }}
+                        >
+                          <span>{suratPdfNotice.message}</span>
+                          <button
+                            type="button"
+                            className="st-notice-dismiss"
+                            aria-label="Tutup notifikasi surat PDF"
+                            onClick={() => setSuratPdfNotice(null)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      )}
+                    </div>
 
                     <label
                       className={`st-verify-check-item${checklist.identityVerified ? ' is-checked' : ''}`}
