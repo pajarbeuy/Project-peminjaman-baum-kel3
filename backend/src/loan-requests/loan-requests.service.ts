@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository, In } from 'typeorm';
 import { createReadStream } from 'node:fs';
-import { stat, mkdir, writeFile } from 'node:fs/promises';
+import { stat, mkdir, unlink, writeFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { LoanRequest } from './entities/loan-request.entity';
@@ -58,10 +58,7 @@ export class LoanRequestsService {
 
   async create(userId: string, dto: CreateLoanRequestDto, role: Role): Promise<LoanRequest> {
     if (role !== Role.MAHASISWA) throw new ForbiddenException('Hanya mahasiswa yang dapat membuat pengajuan peminjaman.');
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const start = new Date(`${dto.tanggalMulai}T00:00:00`);
-    const days = Math.floor((start.getTime() - today.getTime()) / 86400000);
-    if (days < 7) throw new BadRequestException('Tanggal peminjaman harus minimal H-7.');
+    this.assertMinimumAdvanceDaysWib(dto.tanggalMulai);
     if ((dto.roomId ? 1 : 0) + (dto.labId ? 1 : 0) !== 1) throw new BadRequestException('Pilih tepat satu ruang atau laboratorium.');
     if (!dto.items?.length) throw new BadRequestException('Minimal satu barang harus diajukan.');
     if (dto.roomId && !(await this.rooms.findOne({ where: { id: dto.roomId, isActive: true } }))) throw new NotFoundException('Ruang tidak ditemukan.');
@@ -178,13 +175,7 @@ export class LoanRequestsService {
       }
 
       if (dto.tanggalMulai !== undefined) {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const start = new Date(`${nextTanggalMulai}T00:00:00`);
-        const days = Math.floor((start.getTime() - today.getTime()) / 86400000);
-        if (days < 7) {
-          throw new BadRequestException('Tanggal peminjaman harus minimal H-7.');
-        }
+        this.assertMinimumAdvanceDaysWib(nextTanggalMulai);
       }
 
       const scheduleChanged =
@@ -468,7 +459,13 @@ export class LoanRequestsService {
     };
   }
 
-  async addDocument(userId: string, role: Role, requestId: string, jenis: string, file: UploadedDocumentFile): Promise<LoanDocument> {
+  async addDocument(
+    userId: string,
+    role: Role,
+    requestId: string,
+    jenis: string,
+    file: UploadedDocumentFile,
+  ): Promise<Omit<LoanDocument, 'storagePath'>> {
     if (role !== Role.MAHASISWA) throw new ForbiddenException('Hanya mahasiswa yang dapat mengunggah dokumen pengajuan.');
     const request = await this.requests.findOne({ where: { id: requestId, userId } });
     if (!request) throw new NotFoundException('Pengajuan tidak ditemukan.');
@@ -483,35 +480,71 @@ export class LoanRequestsService {
     if (!Object.values(LoanDocumentType).includes(jenis as LoanDocumentType)) throw new BadRequestException('Jenis dokumen tidak valid.');
     const allowed = ['application/pdf', 'image/jpeg', 'image/png'];
     if (!allowed.includes(file.mimetype)) throw new BadRequestException('Format dokumen tidak didukung.');
+    if (!this.hasValidDocumentSignature(file.mimetype, file.buffer)) {
+      throw new BadRequestException(
+        'Isi file tidak sesuai dengan format dokumen yang diizinkan (PDF, JPEG, PNG).',
+      );
+    }
     const maxBytes = Number(process.env.UPLOAD_MAX_BYTES ?? 10 * 1024 * 1024);
     if (file.size > maxBytes) throw new BadRequestException('Ukuran dokumen melebihi batas konfigurasi.');
+
     const relativePath = join('storage', 'private', 'documents', `${randomUUID()}`);
     const absolutePath = join(process.cwd(), relativePath);
     await mkdir(join(process.cwd(), 'storage', 'private', 'documents'), { recursive: true });
     await writeFile(absolutePath, file.buffer);
-    return this.requests.manager.transaction(async (manager) => {
-      const docRepo = manager.getRepository(LoanDocument);
-      const savedDoc = await docRepo.save(
-        docRepo.create({
-          loanRequestId: requestId,
-          jenis: jenis as LoanDocumentType,
-          namaAsli: file.originalname,
-          mimeType: file.mimetype,
-          ukuran: file.size,
-          storagePath: relativePath,
-        }),
-      );
-      await this.recordStatus(
-        manager,
-        request,
-        request.status,
-        request.status,
-        userId,
-        role,
-        `Unggah dokumen ${jenis}`,
-      );
-      return savedDoc;
-    });
+
+    let replacedPaths: string[] = [];
+    let savedDoc: LoanDocument;
+    try {
+      savedDoc = await this.requests.manager.transaction(async (manager) => {
+        const docRepo = manager.getRepository(LoanDocument);
+        const existingDocs = await docRepo.find({
+          where: { loanRequestId: requestId, jenis: jenis as LoanDocumentType },
+        });
+        if (existingDocs.length) {
+          replacedPaths = existingDocs.map((doc) => doc.storagePath);
+          await docRepo.delete(existingDocs.map((doc) => doc.id));
+        }
+
+        const persisted = await docRepo.save(
+          docRepo.create({
+            loanRequestId: requestId,
+            jenis: jenis as LoanDocumentType,
+            namaAsli: file.originalname,
+            mimeType: file.mimetype,
+            ukuran: file.size,
+            storagePath: relativePath,
+          }),
+        );
+        await this.recordStatus(
+          manager,
+          request,
+          request.status,
+          request.status,
+          userId,
+          role,
+          `Unggah dokumen ${jenis}`,
+        );
+        return persisted;
+      });
+    } catch (error) {
+      await unlink(absolutePath).catch(() => undefined);
+      throw error;
+    }
+
+    for (const oldPath of replacedPaths) {
+      await unlink(resolve(process.cwd(), oldPath)).catch(() => undefined);
+    }
+
+    return {
+      id: savedDoc.id,
+      loanRequestId: savedDoc.loanRequestId,
+      jenis: savedDoc.jenis,
+      namaAsli: savedDoc.namaAsli,
+      mimeType: savedDoc.mimeType,
+      ukuran: savedDoc.ukuran,
+      createdAt: savedDoc.createdAt,
+    };
   }
 
   async submit(userId: string, requestId: string, role: Role): Promise<LoanRequest> {
@@ -702,7 +735,8 @@ export class LoanRequestsService {
         request.status = LoanRequestStatus.DIVERIFIKASI_TU;
       } else if (action === 'process' && role === Role.BAUM_STAFF && request.status === LoanRequestStatus.DIVERIFIKASI_TU) {
         request.status = LoanRequestStatus.DIPROSES_BAUM;
-      } else if (action === 'approve' && [Role.BAUM_STAFF, Role.KABAG_UMUM].includes(role) && request.status === LoanRequestStatus.DIPROSES_BAUM) {
+      } else if (action === 'approve' && role === Role.KABAG_UMUM && request.status === LoanRequestStatus.DIPROSES_BAUM) {
+        await this.assertAvailabilityForDecision(manager, request);
         request.status = LoanRequestStatus.DISETUJUI;
       } else {
         throw new ConflictException('Transisi status atau role tidak valid.');
@@ -1069,6 +1103,44 @@ export class LoanRequestsService {
     return new Date(Date.UTC(year, month - 1, day + days))
       .toISOString()
       .slice(0, 10);
+  }
+
+  private assertMinimumAdvanceDaysWib(
+    tanggalMulai: string,
+    now: Date = new Date(),
+  ): void {
+    const todayWibYmd = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+    const [ty, tm, td] = todayWibYmd.split('-').map(Number);
+    const [sy, sm, sd] = tanggalMulai.split('-').map(Number);
+    const diffDays = Math.floor(
+      (Date.UTC(sy, sm - 1, sd) - Date.UTC(ty, tm - 1, td)) / 86_400_000,
+    );
+    if (diffDays < 7) {
+      throw new BadRequestException('Tanggal peminjaman harus minimal H-7.');
+    }
+  }
+
+  private hasValidDocumentSignature(mimeType: string, buffer: Buffer): boolean {
+    if (!buffer || buffer.length < 4) return false;
+    if (mimeType === 'application/pdf') {
+      return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+    }
+    if (mimeType === 'image/jpeg') {
+      return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    }
+    if (mimeType === 'image/png') {
+      const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      return (
+        buffer.length >= 8 &&
+        pngMagic.every((byte, idx) => buffer[idx] === byte)
+      );
+    }
+    return false;
   }
 
   private async recordStatus(manager: EntityManager, request: LoanRequest, fromStatus: LoanRequestStatus | null, toStatus: LoanRequestStatus, actorId: string, actorRole: Role, reason: string | null): Promise<void> {

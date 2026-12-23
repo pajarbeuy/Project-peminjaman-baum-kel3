@@ -57,6 +57,7 @@ describe('LoanRequestsController (TU endpoints HTTP contract)', () => {
     returnItems: jest.Mock;
     update: jest.Mock;
     getApprovalLetterPdf: jest.Mock;
+    transition: jest.Mock;
   };
 
   beforeAll(async () => {
@@ -68,6 +69,7 @@ describe('LoanRequestsController (TU endpoints HTTP contract)', () => {
       returnItems: jest.fn(),
       update: jest.fn(),
       getApprovalLetterPdf: jest.fn(),
+      transition: jest.fn(),
     };
 
     const moduleRef = await Test.createTestingModule({
@@ -590,5 +592,38 @@ describe('LoanRequestsController (TU endpoints HTTP contract)', () => {
       .get('/api/v1/loan-requests/req-pending/surat-pdf')
       .set('x-test-role', Role.MAHASISWA)
       .expect(409);
+  });
+
+  // ── CR-01: /approve hanya untuk KABAG_UMUM ──────────────────────────────────
+  it('POST /api/v1/loan-requests/:id/approve menolak BAUM_STAFF, TU, KABIRO, dan MAHASISWA (403) dan mengizinkan KABAG_UMUM', async () => {
+    for (const role of [
+      Role.BAUM_STAFF,
+      Role.TU,
+      Role.KABIRO,
+      Role.MAHASISWA,
+    ]) {
+      await request(app.getHttpServer())
+        .post('/api/v1/loan-requests/req-1/approve')
+        .set('x-test-role', role)
+        .expect(403);
+    }
+    expect(service.transition).not.toHaveBeenCalled();
+
+    service.transition.mockResolvedValueOnce({
+      id: 'req-1',
+      status: LoanRequestStatus.DISETUJUI,
+    });
+    await request(app.getHttpServer())
+      .post('/api/v1/loan-requests/req-1/approve')
+      .set('x-test-role', Role.KABAG_UMUM)
+      .set('x-test-user-id', 'kabag-1')
+      .expect(201);
+
+    expect(service.transition).toHaveBeenCalledWith(
+      'req-1',
+      'kabag-1',
+      Role.KABAG_UMUM,
+      'approve',
+    );
   });
 });

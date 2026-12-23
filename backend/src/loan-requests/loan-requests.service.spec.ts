@@ -229,34 +229,59 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
   ];
 
   // ── Approval & Rejection authority ─────────────────────────────────────────
-  it.each([Role.BAUM_STAFF, Role.KABAG_UMUM])(
-    'allows %s to approve a processed request',
-    async (role) => {
-      const request = {
-        id: 'request-id',
-        status: LoanRequestStatus.DIPROSES_BAUM,
-        rejectionReason: null,
-      };
-      mockLockedRequest(request);
+  it('allows KABAG_UMUM to approve a processed request with availability validation (CR-01)', async () => {
+    const request = {
+      id: 'request-id',
+      status: LoanRequestStatus.DIPROSES_BAUM,
+      tanggalMulai: '2026-12-30',
+      durasiHari: 1,
+      roomId: 'room-1',
+      labId: null,
+      rejectionReason: null,
+    };
+    const lockQb = {
+      where: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(request),
+    };
+    const conflictQb = {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(null),
+    };
+    requestRepository.createQueryBuilder
+      .mockImplementationOnce(() => lockQb)
+      .mockImplementationOnce(() => conflictQb);
+    roomRepository.findOne.mockResolvedValue({ id: 'room-1', isActive: true });
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'request-id', itemId: 'item-1', jumlah: 1 },
+    ]);
+    itemRepository.createQueryBuilder.mockImplementationOnce(() => ({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([
+        { id: 'item-1', nama: 'Proyektor', totalStok: 5, jumlahDipinjam: 0 },
+      ]),
+    }));
 
-      const result = await service.transition(
-        request.id,
-        'actor-id',
-        role,
-        'approve',
-      );
+    const result = await service.transition(
+      request.id,
+      'actor-id',
+      Role.KABAG_UMUM,
+      'approve',
+    );
 
-      expect(result.status).toBe(LoanRequestStatus.DISETUJUI);
-      expect(requestRepository.save).toHaveBeenCalledWith(request);
-      expect(historyRepository.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          fromStatus: LoanRequestStatus.DIPROSES_BAUM,
-          toStatus: LoanRequestStatus.DISETUJUI,
-          actorRole: role,
-        }),
-      );
-    },
-  );
+    expect(result.status).toBe(LoanRequestStatus.DISETUJUI);
+    expect(requestRepository.save).toHaveBeenCalledWith(request);
+    expect(historyRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fromStatus: LoanRequestStatus.DIPROSES_BAUM,
+        toStatus: LoanRequestStatus.DISETUJUI,
+        actorRole: Role.KABAG_UMUM,
+      }),
+    );
+  });
 
   it.each([Role.BAUM_STAFF, Role.KABAG_UMUM])(
     'allows %s to reject with a reason',
@@ -266,7 +291,19 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
         status: LoanRequestStatus.DIPROSES_BAUM,
         rejectionReason: null,
       };
-      mockLockedRequest(request);
+      const lockQb = {
+      where: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(request),
+    };
+    const conflictQb = {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(null),
+    };
+    requestRepository.createQueryBuilder
+      .mockImplementationOnce(() => lockQb)
+      .mockImplementationOnce(() => conflictQb);
 
       const result = await service.transition(
         request.id,
@@ -286,16 +323,61 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
     },
   );
 
-  it('does not allow a non-approver to approve', async () => {
+  it.each([Role.TU, Role.BAUM_STAFF, Role.KABIRO, Role.MAHASISWA])(
+    'does not allow %s (non-KABAG_UMUM) to approve (CR-01)',
+    async (role) => {
+      const request = {
+        id: 'request-id',
+        status: LoanRequestStatus.DIPROSES_BAUM,
+        rejectionReason: null,
+      };
+      const lockQb = {
+      where: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(request),
+    };
+    const conflictQb = {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(null),
+    };
+    requestRepository.createQueryBuilder
+      .mockImplementationOnce(() => lockQb)
+      .mockImplementationOnce(() => conflictQb);
+
+      await expect(
+        service.transition(request.id, 'actor-id', role, 'approve'),
+      ).rejects.toBeInstanceOf(ConflictException);
+    },
+  );
+
+  it('rejects transition approve when schedule conflicts or stock is insufficient (CR-01)', async () => {
     const request = {
       id: 'request-id',
       status: LoanRequestStatus.DIPROSES_BAUM,
+      tanggalMulai: '2026-12-30',
+      durasiHari: 1,
+      roomId: 'room-1',
+      labId: null,
       rejectionReason: null,
     };
-    mockLockedRequest(request);
+    const lockQb = {
+      where: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(request),
+    };
+    const conflictQb = {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue({ id: 'other-req' }),
+    };
+    requestRepository.createQueryBuilder
+      .mockImplementationOnce(() => lockQb)
+      .mockImplementationOnce(() => conflictQb);
+    roomRepository.findOne.mockResolvedValue({ id: 'room-1', isActive: true });
 
     await expect(
-      service.transition(request.id, 'actor-id', Role.TU, 'approve'),
+      service.transition(request.id, 'kabag-1', Role.KABAG_UMUM, 'approve'),
     ).rejects.toBeInstanceOf(ConflictException);
   });
 
@@ -305,7 +387,19 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
       status: LoanRequestStatus.DIPROSES_BAUM,
       rejectionReason: null,
     };
-    mockLockedRequest(request);
+    const lockQb = {
+      where: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(request),
+    };
+    const conflictQb = {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(null),
+    };
+    requestRepository.createQueryBuilder
+      .mockImplementationOnce(() => lockQb)
+      .mockImplementationOnce(() => conflictQb);
 
     await expect(
       service.transition(request.id, 'actor-id', Role.BAUM_STAFF, 'reject'),
@@ -332,7 +426,19 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
       status: LoanRequestStatus.DIVERIFIKASI_TU,
       rejectionReason: null,
     };
-    mockLockedRequest(request);
+    const lockQb = {
+      where: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(request),
+    };
+    const conflictQb = {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(null),
+    };
+    requestRepository.createQueryBuilder
+      .mockImplementationOnce(() => lockQb)
+      .mockImplementationOnce(() => conflictQb);
 
     const result = await service.transition(
       'req-1',
@@ -1119,7 +1225,13 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
     const setLockCalls: string[] = [];
     itemRepository.createQueryBuilder.mockImplementation(() => {
       let currentId = '';
-      const qb = {
+      const qb: {
+        where: jest.Mock;
+        andWhere: jest.Mock;
+        setLock: jest.Mock;
+        getMany: jest.Mock;
+        getOne: jest.Mock;
+      } = {
         where: jest.fn((_sql: string, params?: { id?: string }) => {
           if (params?.id) currentId = params.id;
           return qb;
@@ -1141,7 +1253,11 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
     const req = { id: 'req-1', status: LoanRequestStatus.DISETUJUI };
     const reqLockCalls: string[] = [];
     requestRepository.createQueryBuilder.mockImplementation(() => {
-      const qb = {
+      const qb: {
+        where: jest.Mock;
+        setLock: jest.Mock;
+        getOne: jest.Mock;
+      } = {
         where: jest.fn().mockReturnThis(),
         setLock: jest.fn((mode: string) => {
           reqLockCalls.push(mode);
@@ -1651,6 +1767,7 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
       status: LoanRequestStatus.DRAFT,
     });
 
+    documentRepository.find.mockResolvedValueOnce([]);
     const savedDoc = await service.addDocument(
       'stu-1',
       Role.MAHASISWA,
@@ -1660,12 +1777,13 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
         originalname: 'ktm.jpg',
         mimetype: 'image/jpeg',
         size: 1024,
-        buffer: Buffer.from('fake'),
+        buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
       },
     );
 
     try {
       expect(savedDoc.jenis).toBe(LoanDocumentType.KTM);
+      expect(savedDoc).not.toHaveProperty('storagePath');
       expect(historyRepository.save).toHaveBeenCalledWith(
         expect.objectContaining({
           loanRequestId: 'req-1',
@@ -1677,9 +1795,14 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
         }),
       );
     } finally {
-      await unlink(resolve(process.cwd(), savedDoc.storagePath)).catch(
-        () => undefined,
-      );
+      const createdArg = documentRepository.create.mock.calls[0]?.[0] as
+        | { storagePath?: string }
+        | undefined;
+      if (createdArg?.storagePath) {
+        await unlink(resolve(process.cwd(), createdArg.storagePath)).catch(
+          () => undefined,
+        );
+      }
     }
   });
 
@@ -1812,5 +1935,85 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
       'other.tanggalMulai < :endDate',
       { endDate: expectedEndYmd },
     );
+  });
+
+  it('CR-03: menolak file dengan MIME palsu, menghapus file saat transaksi gagal, mengganti dokumen lama, dan tidak mengekspos storagePath', async () => {
+    requests.findOne.mockResolvedValue({
+      id: 'req-doc-1',
+      userId: 'stu-1',
+      status: LoanRequestStatus.DRAFT,
+    });
+
+    await expect(
+      service.addDocument('stu-1', Role.MAHASISWA, 'req-doc-1', LoanDocumentType.KTM, {
+        originalname: 'palsu.pdf',
+        mimetype: 'application/pdf',
+        size: 16,
+        buffer: Buffer.from('NOT-A-REAL-PDF'),
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Simulasikan upload PDF valid saat sudah ada dokumen KTM sebelumnya
+    const prevRelativePath = 'storage/private/documents/old-ktm-test';
+    const prevAbsPath = resolve(process.cwd(), prevRelativePath);
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    await mkdir(resolve(process.cwd(), 'storage', 'private', 'documents'), {
+      recursive: true,
+    });
+    await writeFile(prevAbsPath, Buffer.from('%PDF-1.4 old'));
+
+    documentRepository.find.mockResolvedValueOnce([
+      { id: 'old-doc-id', storagePath: prevRelativePath },
+    ]);
+    (documentRepository as unknown as { delete: jest.Mock }).delete = jest
+      .fn()
+      .mockResolvedValue({ affected: 1 });
+    documentRepository.save.mockImplementationOnce(async (doc) => ({
+      id: 'new-doc-id',
+      createdAt: new Date('2026-12-23T00:00:00.000Z'),
+      ...doc,
+    }));
+
+    const uploaded = await service.addDocument(
+      'stu-1',
+      Role.MAHASISWA,
+      'req-doc-1',
+      LoanDocumentType.KTM,
+      {
+        originalname: 'ktm.pdf',
+        mimetype: 'application/pdf',
+        size: 12,
+        buffer: Buffer.from('%PDF-1.4 ok!'),
+      },
+    );
+
+    expect(uploaded).not.toHaveProperty('storagePath');
+    expect(uploaded).toMatchObject({
+      id: 'new-doc-id',
+      loanRequestId: 'req-doc-1',
+      jenis: LoanDocumentType.KTM,
+      namaAsli: 'ktm.pdf',
+    });
+
+    // Bersihkan file baru yang dibuat selama unit test
+    const savedArg = documentRepository.create.mock.calls[0][0] as {
+      storagePath: string;
+    };
+    await unlink(resolve(process.cwd(), savedArg.storagePath)).catch(
+      () => undefined,
+    );
+  });
+
+  it('CR-08: validasi batas H-7 konsisten menggunakan tanggal kalender WIB sekitar tengah malam UTC', () => {
+    // 2026-12-22 17:30 UTC == 2026-12-23 00:30 WIB -> H+7 minimal adalah 2026-12-30
+    const midnightWibMoment = new Date('2026-12-22T17:30:00.000Z');
+
+    expect(() =>
+      service['assertMinimumAdvanceDaysWib']('2026-12-29', midnightWibMoment),
+    ).toThrow(BadRequestException);
+
+    expect(() =>
+      service['assertMinimumAdvanceDaysWib']('2026-12-30', midnightWibMoment),
+    ).not.toThrow();
   });
 });

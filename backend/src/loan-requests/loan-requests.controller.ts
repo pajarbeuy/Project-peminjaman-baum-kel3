@@ -406,8 +406,11 @@ export class LoanRequestsController {
 
   @Post(':id/approve')
   @UseGuards(RolesGuard)
-  @Roles(Role.BAUM_STAFF, Role.KABAG_UMUM)
-  @ApiOperation({ summary: 'Menyetujui pengajuan peminjaman (DIPROSES_BAUM -> DISETUJUI)' })
+  @Roles(Role.KABAG_UMUM)
+  @ApiOperation({
+    summary:
+      'Menyetujui pengajuan peminjaman (DIPROSES_BAUM -> DISETUJUI, khusus Kabag Umum dengan validasi ketersediaan)',
+  })
   @ApiParam({ name: 'id', description: 'UUID pengajuan peminjaman' })
   @ApiResponse({
     status: 201,
@@ -415,9 +418,9 @@ export class LoanRequestsController {
     schema: { example: { ...LOAN_REQUEST_EXAMPLE, status: 'DISETUJUI' } },
   })
   @ApiResponse(apiErrorExample(401, 'Unauthorized', 'Unauthorized', 'Belum terautentikasi.'))
-  @ApiResponse(apiErrorExample(403, 'Forbidden', 'Anda tidak memiliki akses untuk melakukan tindakan ini.', 'Hanya untuk BAUM_STAFF atau KABAG_UMUM.'))
+  @ApiResponse(apiErrorExample(403, 'Forbidden', 'Anda tidak memiliki akses untuk melakukan tindakan ini.', 'Hanya untuk KABAG_UMUM.'))
   @ApiResponse(apiErrorExample(404, 'Not Found', 'Pengajuan tidak ditemukan.', 'Pengajuan tidak ditemukan.'))
-  @ApiResponse(apiErrorExample(409, 'Conflict', 'Transisi status atau role tidak valid.', 'Status bukan DIPROSES_BAUM.'))
+  @ApiResponse(apiErrorExample(409, 'Conflict', 'Transisi status atau role tidak valid.', 'Status bukan DIPROSES_BAUM, jadwal bentrok, atau stok barang tidak mencukupi.'))
   approve(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
     return this.service.transition(id, user.sub, user.role, 'approve');
   }
