@@ -16,6 +16,7 @@ import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { AuthResponseDto } from './dto/auth-response.dto';
+import { apiErrorExample } from '../common/swagger/api-error-responses';
 import { Public } from './decorators/public.decorator';
 import { JwtRefreshGuard } from './guards/jwt-refresh.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
@@ -40,14 +41,22 @@ export class AuthController {
     description: 'Registrasi berhasil.',
     type: AuthResponseDto,
   })
-  @ApiResponse({
-    status: 400,
-    description: 'Validasi input gagal.',
-  })
-  @ApiResponse({
-    status: 409,
-    description: 'Registrasi tidak dapat diproses.',
-  })
+  @ApiResponse(
+    apiErrorExample(
+      400,
+      'Bad Request',
+      ['email must be an email', 'password must be longer than or equal to 8 characters'],
+      'Validasi input gagal.',
+    ),
+  )
+  @ApiResponse(
+    apiErrorExample(
+      409,
+      'Conflict',
+      'Registrasi tidak dapat diproses. Periksa kembali data yang Anda masukkan.',
+      'Registrasi tidak dapat diproses (email duplikat atau fakultas/prodi tidak cocok).',
+    ),
+  )
   register(@Body() dto: RegisterDto): Promise<AuthResponseDto> {
     return this.authService.register(dto);
   }
@@ -65,10 +74,22 @@ export class AuthController {
     description: 'Login berhasil.',
     type: AuthResponseDto,
   })
-  @ApiResponse({
-    status: 401,
-    description: 'Email atau password salah.',
-  })
+  @ApiResponse(
+    apiErrorExample(
+      400,
+      'Bad Request',
+      ['email must be an email'],
+      'Format input login tidak valid.',
+    ),
+  )
+  @ApiResponse(
+    apiErrorExample(
+      401,
+      'Unauthorized',
+      'Email atau password yang Anda masukkan salah.',
+      'Email atau password salah.',
+    ),
+  )
   login(@Body() dto: LoginDto): Promise<AuthResponseDto> {
     return this.authService.login(dto);
   }
@@ -90,10 +111,14 @@ export class AuthController {
     description: 'Token berhasil diperbarui.',
     type: AuthResponseDto,
   })
-  @ApiResponse({
-    status: 401,
-    description: 'Refresh token tidak valid atau sudah kedaluwarsa.',
-  })
+  @ApiResponse(
+    apiErrorExample(
+      401,
+      'Unauthorized',
+      'Sesi tidak valid. Silakan login kembali.',
+      'Refresh token tidak valid atau sudah kedaluwarsa.',
+    ),
+  )
   refresh(
     @CurrentUser() user: JwtPayload & { refreshToken: string },
   ): Promise<AuthResponseDto> {
@@ -107,9 +132,14 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  @ApiBearerAuth()
+  @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Logout dan invalidasi refresh token' })
-  @ApiResponse({ status: 200, description: 'Berhasil keluar.' })
+  @ApiResponse({
+    status: 200,
+    description: 'Berhasil keluar.',
+    schema: { example: { message: 'Berhasil keluar.' } },
+  })
+  @ApiResponse(apiErrorExample(401, 'Unauthorized', 'Unauthorized', 'Belum terautentikasi.'))
   logout(
     @CurrentUser() user: JwtPayload,
   ): Promise<{ message: string }> {

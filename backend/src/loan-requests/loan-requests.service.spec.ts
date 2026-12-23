@@ -1,3 +1,5 @@
+import { unlink } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import {
   BadRequestException,
   ConflictException,
@@ -5,13 +7,21 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { LoanRequestsService } from './loan-requests.service';
+import { TuDecision } from './dto/tu-decision.dto';
+import { BaumDecision } from './dto/baum-decision.dto';
 import { LoanRequestStatus } from '../common/enums/loan-request-status.enum';
 import { LoanDocumentType } from '../common/enums/loan-document-type.enum';
 import { Role } from '../common/enums/role.enum';
 import { LoanRequest } from './entities/loan-request.entity';
+import { LoanRequestItem } from './entities/loan-request-item.entity';
 import { LoanDocument } from './entities/loan-document.entity';
 import { LoanRequestStatusHistory } from './entities/loan-request-status-history.entity';
 import { User } from '../users/entities/user.entity';
+import { Room } from '../rooms/entities/room.entity';
+import { Lab } from '../labs/entities/lab.entity';
+import { Item } from '../items/entities/item.entity';
+import { StockMovement } from '../stock/entities/stock-movement.entity';
+import { StockMovementType } from '../common/enums/stock-movement-type.enum';
 
 describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authority', () => {
   let service: LoanRequestsService;
@@ -30,9 +40,36 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
   let facultiesRepo: { find: jest.Mock; findOne: jest.Mock };
   let programsRepo: { find: jest.Mock };
   let requestRepository: { createQueryBuilder: jest.Mock; save: jest.Mock };
+  let requestItemRepository: {
+    find: jest.Mock;
+    delete: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+  };
   let historyRepository: { create: jest.Mock; save: jest.Mock };
   let userRepository: { findOne: jest.Mock };
-  let documentRepository: { find: jest.Mock };
+  let documentRepository: {
+    find: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+  };
+  let roomRepository: { findOne: jest.Mock };
+  let labRepository: { findOne: jest.Mock };
+  let itemRepository: { createQueryBuilder: jest.Mock; save: jest.Mock };
+  let stockMovementRepository: {
+    findOne: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+  };
+  let notificationsService: {
+    notifyKabiroDecision: jest.Mock;
+    notifyStatusChange: jest.Mock;
+    findSummaryByLoanRequest: jest.Mock;
+  };
+  let approvalLetterPdfService: {
+    generateAndSave: jest.Mock;
+    readExisting: jest.Mock;
+  };
   let manager: { getRepository: jest.Mock };
 
   beforeEach(() => {
@@ -40,6 +77,7 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
       createQueryBuilder: jest.fn(() => {
         const query = {
           where: jest.fn().mockReturnThis(),
+          andWhere: jest.fn().mockReturnThis(),
           setLock: jest.fn().mockReturnThis(),
           getOne: jest.fn(),
         };
@@ -47,18 +85,59 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
       }),
       save: jest.fn(async (request) => request),
     };
+    requestItemRepository = {
+      find: jest.fn().mockResolvedValue([]),
+      delete: jest.fn().mockResolvedValue({ affected: 1 }),
+      create: jest.fn((detail) => detail),
+      save: jest.fn(async (details) => details),
+    };
     historyRepository = {
       create: jest.fn((history) => history),
       save: jest.fn(async (history) => history),
     };
     userRepository = { findOne: jest.fn() };
-    documentRepository = { find: jest.fn() };
+    documentRepository = {
+      find: jest.fn(),
+      create: jest.fn((doc) => doc),
+      save: jest.fn(async (doc) => ({ id: 'doc-saved-1', ...doc })),
+    };
+    roomRepository = { findOne: jest.fn() };
+    labRepository = { findOne: jest.fn() };
+    itemRepository = {
+      createQueryBuilder: jest.fn(() => ({
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        setLock: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+        getOne: jest.fn().mockResolvedValue(null),
+      })),
+      save: jest.fn(async (item) => item),
+    };
+    stockMovementRepository = {
+      findOne: jest.fn().mockResolvedValue(null),
+      create: jest.fn((movement) => movement),
+      save: jest.fn(async (movement) => movement),
+    };
+    notificationsService = {
+      notifyKabiroDecision: jest.fn().mockResolvedValue([]),
+      notifyStatusChange: jest.fn().mockResolvedValue([]),
+      findSummaryByLoanRequest: jest.fn().mockResolvedValue([]),
+    };
+    approvalLetterPdfService = {
+      generateAndSave: jest.fn().mockResolvedValue(Buffer.from('%PDF-1.4 mock')),
+      readExisting: jest.fn().mockResolvedValue(Buffer.from('%PDF-1.4 mock')),
+    };
     manager = {
       getRepository: jest.fn((entity) => {
         if (entity === LoanRequest) return requestRepository;
+        if (entity === LoanRequestItem) return requestItemRepository;
         if (entity === LoanDocument) return documentRepository;
         if (entity === LoanRequestStatusHistory) return historyRepository;
         if (entity === User) return userRepository;
+        if (entity === Room) return roomRepository;
+        if (entity === Lab) return labRepository;
+        if (entity === Item) return itemRepository;
+        if (entity === StockMovement) return stockMovementRepository;
         throw new Error(`Unexpected repository: ${entity.name}`);
       }),
     };
@@ -91,6 +170,8 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
       usersRepo as never,
       facultiesRepo as never,
       programsRepo as never,
+      notificationsService as never,
+      approvalLetterPdfService as never,
     );
   });
 
@@ -601,6 +682,1135 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
     ).rejects.toBeInstanceOf(NotFoundException);
     await expect(service.findBaumRequestById('missing')).rejects.toBeInstanceOf(
       NotFoundException,
+    );
+  });
+
+  // ── TU decision endpoint (SETUJU / TOLAK) ──────────────────────────────────
+  it('allows TU from same faculty to approve via decideByTu when documents are complete', async () => {
+    const req = {
+      id: 'req-1',
+      userId: 'stu-1',
+      status: LoanRequestStatus.DIAJUKAN,
+      rejectionReason: null,
+    };
+    mockLockedRequest(req);
+    userRepository.findOne
+      .mockResolvedValueOnce({
+        id: 'tu-fiksi',
+        role: Role.TU,
+        fakultasId: 'fac-fiksi',
+        isActive: true,
+      })
+      .mockResolvedValueOnce({
+        id: 'stu-1',
+        role: Role.MAHASISWA,
+        fakultasId: 'fac-fiksi',
+        nim: '2024001',
+        namaLengkap: 'Mahasiswa SI',
+        email: 'si@ukri.ac.id',
+        programId: 'prog-si',
+        isActive: true,
+      });
+    facultiesRepo.findOne.mockResolvedValue({
+      id: 'fac-fiksi',
+      nama: 'Fakultas Fiksi',
+    });
+    documentRepository.find.mockResolvedValue(completeDocs);
+
+    const saved = await service.decideByTu('req-1', 'tu-fiksi', Role.TU, {
+      keputusan: TuDecision.SETUJU,
+    });
+
+    expect(saved.status).toBe(LoanRequestStatus.DIVERIFIKASI_TU);
+    expect(historyRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fromStatus: LoanRequestStatus.DIAJUKAN,
+        toStatus: LoanRequestStatus.DIVERIFIKASI_TU,
+        actorId: 'tu-fiksi',
+        actorRole: Role.TU,
+        reason: null,
+      }),
+    );
+  });
+
+  it('allows TU from same faculty to reject via decideByTu with trimmed reason', async () => {
+    const req = {
+      id: 'req-1',
+      userId: 'stu-1',
+      status: LoanRequestStatus.DIAJUKAN,
+      rejectionReason: null,
+    };
+    mockLockedRequest(req);
+    userRepository.findOne
+      .mockResolvedValueOnce({
+        id: 'tu-fiksi',
+        role: Role.TU,
+        fakultasId: 'fac-fiksi',
+        isActive: true,
+      })
+      .mockResolvedValueOnce({
+        id: 'stu-1',
+        role: Role.MAHASISWA,
+        fakultasId: 'fac-fiksi',
+        nim: '2024001',
+        namaLengkap: 'Mahasiswa SI',
+        email: 'si@ukri.ac.id',
+        programId: 'prog-si',
+        isActive: true,
+      });
+    facultiesRepo.findOne.mockResolvedValue({
+      id: 'fac-fiksi',
+      nama: 'Fakultas Fiksi',
+    });
+
+    const saved = await service.decideByTu('req-1', 'tu-fiksi', Role.TU, {
+      keputusan: TuDecision.TOLAK,
+      alasan: '  KTM belum terbaca jelas.  ',
+    });
+
+    expect(saved.status).toBe(LoanRequestStatus.DITOLAK);
+    expect(saved.rejectionReason).toBe('KTM belum terbaca jelas.');
+    expect(historyRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fromStatus: LoanRequestStatus.DIAJUKAN,
+        toStatus: LoanRequestStatus.DITOLAK,
+        actorId: 'tu-fiksi',
+        actorRole: Role.TU,
+        reason: 'KTM belum terbaca jelas.',
+      }),
+    );
+  });
+
+  it.each([undefined, '', '   '])(
+    'rejects decideByTu with TOLAK when alasan is %j',
+    async (alasan) => {
+      await expect(
+        service.decideByTu('req-1', 'tu-fiksi', Role.TU, {
+          keputusan: TuDecision.TOLAK,
+          alasan,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    },
+  );
+
+  it.each([Role.BAUM_STAFF, Role.MAHASISWA])(
+    'forbids %s from calling decideByTu',
+    async (role) => {
+      await expect(
+        service.decideByTu('req-1', 'actor-1', role, {
+          keputusan: TuDecision.SETUJU,
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    },
+  );
+
+  it.each([
+    { keputusan: TuDecision.SETUJU },
+    { keputusan: TuDecision.TOLAK, alasan: 'Alasan penolakan.' },
+  ])(
+    'forbids TU from deciding a request from another faculty (BR-03): %o',
+    async (dto) => {
+      mockLockedRequest({
+        id: 'req-fti',
+        userId: 'stu-fti',
+        status: LoanRequestStatus.DIAJUKAN,
+        rejectionReason: null,
+      });
+      userRepository.findOne
+        .mockResolvedValueOnce({
+          id: 'tu-fiksi',
+          role: Role.TU,
+          fakultasId: 'fac-fiksi',
+          isActive: true,
+        })
+        .mockResolvedValueOnce({
+          id: 'stu-fti',
+          role: Role.MAHASISWA,
+          fakultasId: 'fac-fti',
+          nim: '2024002',
+          namaLengkap: 'Mahasiswa FTI',
+          isActive: true,
+        });
+      facultiesRepo.findOne.mockResolvedValue({
+        id: 'fac-fiksi',
+        nama: 'Fakultas Fiksi',
+      });
+
+      await expect(
+        service.decideByTu('req-fti', 'tu-fiksi', Role.TU, dto),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    },
+  );
+
+  it.each([LoanRequestStatus.DRAFT, LoanRequestStatus.DIVERIFIKASI_TU])(
+    'rejects decideByTu with ConflictException when status is %s',
+    async (status) => {
+      mockLockedRequest({
+        id: 'req-1',
+        userId: 'stu-1',
+        status,
+        rejectionReason: null,
+      });
+      userRepository.findOne
+        .mockResolvedValueOnce({
+          id: 'tu-fiksi',
+          role: Role.TU,
+          fakultasId: 'fac-fiksi',
+          isActive: true,
+        })
+        .mockResolvedValueOnce({
+          id: 'stu-1',
+          role: Role.MAHASISWA,
+          fakultasId: 'fac-fiksi',
+          nim: '2024001',
+          namaLengkap: 'Mahasiswa SI',
+          isActive: true,
+        });
+      facultiesRepo.findOne.mockResolvedValue({
+        id: 'fac-fiksi',
+        nama: 'Fakultas Fiksi',
+      });
+
+      await expect(
+        service.decideByTu('req-1', 'tu-fiksi', Role.TU, {
+          keputusan: TuDecision.SETUJU,
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+    },
+  );
+
+  it('throws NotFoundException in decideByTu when request does not exist', async () => {
+    mockLockedRequest(null as unknown as object);
+    await expect(
+      service.decideByTu('missing', 'tu-fiksi', Role.TU, {
+        keputusan: TuDecision.SETUJU,
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  // ── BAUM decision endpoint (BR-04 + Kabiro notification) ───────────────────
+  function mockDecisionRequest(
+    request: object | null,
+    conflict: object | null = null,
+  ) {
+    requestRepository.createQueryBuilder.mockImplementation((alias: string) => ({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(alias === 'other' ? conflict : request),
+    }));
+  }
+
+  it('allows KABAG_UMUM to approve via decideByBaum, keeps physical stock unchanged, and notifies Kabiro', async () => {
+    const req = {
+      id: 'req-1',
+      status: LoanRequestStatus.DIPROSES_BAUM,
+      roomId: 'room-1',
+      labId: null,
+      tanggalMulai: '2026-12-30',
+      durasiHari: 2,
+      unitKerja: 'HIMA SI',
+      rejectionReason: null,
+    };
+    const item = {
+      id: 'item-1',
+      nama: 'Proyektor',
+      totalStok: 5,
+      jumlahDipinjam: 1,
+      isActive: true,
+    };
+    mockDecisionRequest(req, null);
+    roomRepository.findOne.mockResolvedValue({ id: 'room-1', isActive: true });
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'req-1', itemId: 'item-1', jumlah: 2 },
+    ]);
+    itemRepository.createQueryBuilder.mockReturnValue({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([item]),
+    });
+
+    const saved = await service.decideByBaum(
+      'req-1',
+      'kabag-1',
+      Role.KABAG_UMUM,
+      { keputusan: BaumDecision.SETUJU },
+    );
+
+    expect(saved.status).toBe(LoanRequestStatus.DISETUJUI);
+    expect(item.jumlahDipinjam).toBe(1); // BR-06: stok fisik tidak berubah saat approval
+    expect(historyRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fromStatus: LoanRequestStatus.DIPROSES_BAUM,
+        toStatus: LoanRequestStatus.DISETUJUI,
+        actorId: 'kabag-1',
+        actorRole: Role.KABAG_UMUM,
+        reason: null,
+      }),
+    );
+    expect(notificationsService.notifyKabiroDecision).toHaveBeenCalledWith(
+      manager,
+      expect.objectContaining({
+        loanRequest: saved,
+        decisionStatus: LoanRequestStatus.DISETUJUI,
+        actorId: 'kabag-1',
+        actorRole: Role.KABAG_UMUM,
+        reason: null,
+      }),
+    );
+    expect(approvalLetterPdfService.generateAndSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        requestId: 'req-1',
+      }),
+    );
+  });
+
+  it('allows KABAG_UMUM to reject via decideByBaum with trimmed reason and notifies Kabiro', async () => {
+    const req = {
+      id: 'req-1',
+      status: LoanRequestStatus.DIPROSES_BAUM,
+      roomId: 'room-1',
+      labId: null,
+      tanggalMulai: '2026-12-30',
+      durasiHari: 2,
+      unitKerja: 'HIMA SI',
+      rejectionReason: null,
+    };
+    mockDecisionRequest(req);
+
+    const saved = await service.decideByBaum(
+      'req-1',
+      'kabag-1',
+      Role.KABAG_UMUM,
+      {
+        keputusan: BaumDecision.TOLAK,
+        alasan: '  Jadwal berbenturan dengan ujian.  ',
+      },
+    );
+
+    expect(saved.status).toBe(LoanRequestStatus.DITOLAK);
+    expect(saved.rejectionReason).toBe('Jadwal berbenturan dengan ujian.');
+    expect(historyRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fromStatus: LoanRequestStatus.DIPROSES_BAUM,
+        toStatus: LoanRequestStatus.DITOLAK,
+        actorRole: Role.KABAG_UMUM,
+        reason: 'Jadwal berbenturan dengan ujian.',
+      }),
+    );
+    expect(notificationsService.notifyKabiroDecision).toHaveBeenCalledWith(
+      manager,
+      expect.objectContaining({
+        decisionStatus: LoanRequestStatus.DITOLAK,
+        reason: 'Jadwal berbenturan dengan ujian.',
+      }),
+    );
+  });
+
+  it.each([undefined, '', '   '])(
+    'rejects decideByBaum with TOLAK when alasan is %j',
+    async (alasan) => {
+      await expect(
+        service.decideByBaum('req-1', 'kabag-1', Role.KABAG_UMUM, {
+          keputusan: BaumDecision.TOLAK,
+          alasan,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(notificationsService.notifyKabiroDecision).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([Role.BAUM_STAFF, Role.KABIRO, Role.TU, Role.MAHASISWA])(
+    'forbids %s from calling decideByBaum (BR-04)',
+    async (role) => {
+      await expect(
+        service.decideByBaum('req-1', 'actor-1', role, {
+          keputusan: BaumDecision.SETUJU,
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(notificationsService.notifyKabiroDecision).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    LoanRequestStatus.DIAJUKAN,
+    LoanRequestStatus.DIVERIFIKASI_TU,
+    LoanRequestStatus.DISETUJUI,
+  ])(
+    'rejects decideByBaum with ConflictException when status is %s',
+    async (status) => {
+      mockDecisionRequest({
+        id: 'req-1',
+        status,
+        roomId: 'room-1',
+        labId: null,
+        tanggalMulai: '2026-12-30',
+        durasiHari: 2,
+      });
+
+      await expect(
+        service.decideByBaum('req-1', 'kabag-1', Role.KABAG_UMUM, {
+          keputusan: BaumDecision.SETUJU,
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(notificationsService.notifyKabiroDecision).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects decideByBaum SETUJU with ConflictException on schedule conflict or insufficient stock without notifying Kabiro', async () => {
+    const req = {
+      id: 'req-1',
+      status: LoanRequestStatus.DIPROSES_BAUM,
+      roomId: 'room-1',
+      labId: null,
+      tanggalMulai: '2026-12-30',
+      durasiHari: 2,
+    };
+    mockDecisionRequest(req, { id: 'req-conflict' });
+    roomRepository.findOne.mockResolvedValue({ id: 'room-1', isActive: true });
+
+    await expect(
+      service.decideByBaum('req-1', 'kabag-1', Role.KABAG_UMUM, {
+        keputusan: BaumDecision.SETUJU,
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(notificationsService.notifyKabiroDecision).not.toHaveBeenCalled();
+
+    mockDecisionRequest(req, null);
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'req-1', itemId: 'item-1', jumlah: 5 },
+    ]);
+    itemRepository.createQueryBuilder.mockReturnValue({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([
+        {
+          id: 'item-1',
+          nama: 'Proyektor',
+          totalStok: 5,
+          jumlahDipinjam: 2,
+          isActive: true,
+        },
+      ]),
+    });
+
+    await expect(
+      service.decideByBaum('req-1', 'kabag-1', Role.KABAG_UMUM, {
+        keputusan: BaumDecision.SETUJU,
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(notificationsService.notifyKabiroDecision).not.toHaveBeenCalled();
+  });
+
+  it('throws NotFoundException in decideByBaum when request does not exist', async () => {
+    mockDecisionRequest(null);
+    await expect(
+      service.decideByBaum('missing', 'kabag-1', Role.KABAG_UMUM, {
+        keputusan: BaumDecision.SETUJU,
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(notificationsService.notifyKabiroDecision).not.toHaveBeenCalled();
+  });
+
+  // ── Handover, return & stock consistency (testing_rules.md #15, #16, #19) ──
+  function mockItemQueries(itemsById: Map<string, object>) {
+    const setLockCalls: string[] = [];
+    itemRepository.createQueryBuilder.mockImplementation(() => {
+      let currentId = '';
+      const qb = {
+        where: jest.fn((_sql: string, params?: { id?: string }) => {
+          if (params?.id) currentId = params.id;
+          return qb;
+        }),
+        andWhere: jest.fn().mockReturnThis(),
+        setLock: jest.fn((mode: string) => {
+          setLockCalls.push(mode);
+          return qb;
+        }),
+        getMany: jest.fn().mockResolvedValue([...itemsById.values()]),
+        getOne: jest.fn(async () => itemsById.get(currentId) ?? null),
+      };
+      return qb;
+    });
+    return setLockCalls;
+  }
+
+  it('handover moves DISETUJUI to DIKELUARKAN, increases jumlahDipinjam, records KELUAR movements and status history (multi-item)', async () => {
+    const req = { id: 'req-1', status: LoanRequestStatus.DISETUJUI };
+    const reqLockCalls: string[] = [];
+    requestRepository.createQueryBuilder.mockImplementation(() => {
+      const qb = {
+        where: jest.fn().mockReturnThis(),
+        setLock: jest.fn((mode: string) => {
+          reqLockCalls.push(mode);
+          return qb;
+        }),
+        getOne: jest.fn().mockResolvedValue(req),
+      };
+      return qb;
+    });
+    const projector = {
+      id: 'item-1',
+      nama: 'Proyektor',
+      totalStok: 10,
+      jumlahDipinjam: 2,
+    };
+    const mic = {
+      id: 'item-2',
+      nama: 'Mikrofon',
+      totalStok: 5,
+      jumlahDipinjam: 1,
+    };
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'req-1', itemId: 'item-1', jumlah: 3 },
+      { loanRequestId: 'req-1', itemId: 'item-2', jumlah: 2 },
+    ]);
+    const itemLockCalls = mockItemQueries(
+      new Map([
+        ['item-1', projector],
+        ['item-2', mic],
+      ]),
+    );
+
+    const saved = await service.handover('req-1', 'baum-1');
+
+    expect(saved.status).toBe(LoanRequestStatus.DIKELUARKAN);
+    expect(reqLockCalls).toEqual(['pessimistic_write']);
+    expect(itemLockCalls).toEqual(['pessimistic_write', 'pessimistic_write']);
+    expect(projector.jumlahDipinjam).toBe(5); // tersedia 10 - 5 = 5
+    expect(mic.jumlahDipinjam).toBe(3); // tersedia 5 - 3 = 2
+    expect(itemRepository.save).toHaveBeenCalledTimes(2);
+    expect(stockMovementRepository.save).toHaveBeenCalledTimes(2);
+    expect(stockMovementRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        itemId: 'item-1',
+        loanRequestId: 'req-1',
+        jenis: StockMovementType.KELUAR,
+        jumlah: 3,
+        actorId: 'baum-1',
+      }),
+    );
+    expect(stockMovementRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        itemId: 'item-2',
+        loanRequestId: 'req-1',
+        jenis: StockMovementType.KELUAR,
+        jumlah: 2,
+        actorId: 'baum-1',
+      }),
+    );
+    expect(historyRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        loanRequestId: 'req-1',
+        fromStatus: LoanRequestStatus.DISETUJUI,
+        toStatus: LoanRequestStatus.DIKELUARKAN,
+        actorId: 'baum-1',
+        actorRole: Role.BAUM_STAFF,
+        reason: null,
+      }),
+    );
+  });
+
+  it('returnItems moves DIKELUARKAN to SELESAI, decreases jumlahDipinjam, records KEMBALI movement and status history', async () => {
+    const req = { id: 'req-1', status: LoanRequestStatus.DIKELUARKAN };
+    mockLockedRequest(req);
+    const projector = {
+      id: 'item-1',
+      nama: 'Proyektor',
+      totalStok: 10,
+      jumlahDipinjam: 5,
+    };
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'req-1', itemId: 'item-1', jumlah: 3 },
+    ]);
+    mockItemQueries(new Map([['item-1', projector]]));
+
+    const saved = await service.returnItems('req-1', 'baum-1');
+
+    expect(saved.status).toBe(LoanRequestStatus.SELESAI);
+    expect(projector.jumlahDipinjam).toBe(2);
+    expect(stockMovementRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        itemId: 'item-1',
+        loanRequestId: 'req-1',
+        jenis: StockMovementType.KEMBALI,
+        jumlah: 3,
+        actorId: 'baum-1',
+      }),
+    );
+    expect(historyRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fromStatus: LoanRequestStatus.DIKELUARKAN,
+        toStatus: LoanRequestStatus.SELESAI,
+        actorId: 'baum-1',
+        actorRole: Role.BAUM_STAFF,
+      }),
+    );
+  });
+
+  it.each([
+    LoanRequestStatus.DRAFT,
+    LoanRequestStatus.DIAJUKAN,
+    LoanRequestStatus.DIVERIFIKASI_TU,
+    LoanRequestStatus.DIPROSES_BAUM,
+    LoanRequestStatus.DIKELUARKAN,
+    LoanRequestStatus.SELESAI,
+    LoanRequestStatus.DITOLAK,
+  ])(
+    'rejects handover with ConflictException when status is %s without touching stock',
+    async (status) => {
+      mockLockedRequest({ id: 'req-1', status });
+      await expect(service.handover('req-1', 'baum-1')).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(itemRepository.save).not.toHaveBeenCalled();
+      expect(stockMovementRepository.save).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    LoanRequestStatus.DISETUJUI,
+    LoanRequestStatus.SELESAI,
+    LoanRequestStatus.DITOLAK,
+  ])(
+    'rejects returnItems with ConflictException when status is %s without touching stock',
+    async (status) => {
+      mockLockedRequest({ id: 'req-1', status });
+      await expect(
+        service.returnItems('req-1', 'baum-1'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(itemRepository.save).not.toHaveBeenCalled();
+      expect(stockMovementRepository.save).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects duplicate stock movements for handover and returnItems', async () => {
+    const projector = {
+      id: 'item-1',
+      nama: 'Proyektor',
+      totalStok: 10,
+      jumlahDipinjam: 2,
+    };
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'req-1', itemId: 'item-1', jumlah: 2 },
+    ]);
+    mockItemQueries(new Map([['item-1', projector]]));
+
+    mockLockedRequest({ id: 'req-1', status: LoanRequestStatus.DISETUJUI });
+    stockMovementRepository.findOne.mockResolvedValueOnce({ id: 'mov-1' });
+    await expect(service.handover('req-1', 'baum-1')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(projector.jumlahDipinjam).toBe(2);
+    expect(stockMovementRepository.save).not.toHaveBeenCalled();
+
+    mockLockedRequest({ id: 'req-1', status: LoanRequestStatus.DIKELUARKAN });
+    stockMovementRepository.findOne.mockResolvedValueOnce({ id: 'mov-2' });
+    await expect(service.returnItems('req-1', 'baum-1')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(projector.jumlahDipinjam).toBe(2);
+    expect(stockMovementRepository.save).not.toHaveBeenCalled();
+  });
+
+  it('prevents over-allocation on handover, negative jumlahDipinjam on return, and throws NotFoundException for missing item', async () => {
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'req-1', itemId: 'item-1', jumlah: 5 },
+    ]);
+
+    // Over-allocation on handover
+    const lowStock = {
+      id: 'item-1',
+      nama: 'Proyektor',
+      totalStok: 6,
+      jumlahDipinjam: 2,
+    };
+    mockLockedRequest({ id: 'req-1', status: LoanRequestStatus.DISETUJUI });
+    mockItemQueries(new Map([['item-1', lowStock]]));
+    await expect(service.handover('req-1', 'baum-1')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(lowStock.jumlahDipinjam).toBe(2);
+    expect(stockMovementRepository.save).not.toHaveBeenCalled();
+
+    // Negative jumlahDipinjam on return
+    const inconsistentStock = {
+      id: 'item-1',
+      nama: 'Proyektor',
+      totalStok: 6,
+      jumlahDipinjam: 2,
+    };
+    mockLockedRequest({ id: 'req-1', status: LoanRequestStatus.DIKELUARKAN });
+    mockItemQueries(new Map([['item-1', inconsistentStock]]));
+    await expect(service.returnItems('req-1', 'baum-1')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    expect(inconsistentStock.jumlahDipinjam).toBe(2);
+    expect(stockMovementRepository.save).not.toHaveBeenCalled();
+
+    // Missing item on handover
+    mockLockedRequest({ id: 'req-1', status: LoanRequestStatus.DISETUJUI });
+    mockItemQueries(new Map());
+    await expect(service.handover('req-1', 'baum-1')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('allows only one concurrent handover when transactions serialize on pessimistic lock', async () => {
+    const req = { id: 'req-1', status: LoanRequestStatus.DISETUJUI };
+    const projector = {
+      id: 'item-1',
+      nama: 'Proyektor',
+      totalStok: 5,
+      jumlahDipinjam: 0,
+    };
+    mockLockedRequest(req);
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'req-1', itemId: 'item-1', jumlah: 3 },
+    ]);
+    mockItemQueries(new Map([['item-1', projector]]));
+
+    let chain: Promise<unknown> = Promise.resolve();
+    requests.manager.transaction.mockImplementation(
+      (callback: (m: typeof manager) => Promise<unknown>) => {
+        const next = chain.then(() => callback(manager));
+        chain = next.catch(() => undefined);
+        return next;
+      },
+    );
+
+    const results = await Promise.allSettled([
+      service.handover('req-1', 'baum-1'),
+      service.handover('req-1', 'baum-2'),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+      ConflictException,
+    );
+    expect(req.status).toBe(LoanRequestStatus.DIKELUARKAN);
+    expect(projector.jumlahDipinjam).toBe(3);
+    expect(stockMovementRepository.save).toHaveBeenCalledTimes(1);
+  });
+
+  // ── Update loan request during DIAJUKAN only (UAT 24–25 / FR-17, FR-18) ────
+  function futureDate(offsetDays: number): string {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + offsetDays);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  it('UAT 24: allows owner MAHASISWA to update items, schedule, resource, and purpose while DIAJUKAN', async () => {
+    const req = {
+      id: 'req-1',
+      userId: 'stu-1',
+      tanggalMulai: futureDate(10),
+      durasiHari: 1,
+      keperluan: 'Lama',
+      unitKerja: 'HIMA SI',
+      penanggungJawab: 'Andi',
+      kontakPeminjam: '081234567890',
+      roomId: 'room-1',
+      labId: null,
+      status: LoanRequestStatus.DIAJUKAN,
+    };
+    const newStart = futureDate(14);
+    mockDecisionRequest(req, null);
+    labRepository.findOne.mockResolvedValue({ id: 'lab-1', isActive: true });
+    mockItemQueries(
+      new Map([
+        [
+          'item-1',
+          {
+            id: 'item-1',
+            nama: 'Proyektor',
+            totalStok: 5,
+            jumlahDipinjam: 1,
+            isActive: true,
+          },
+        ],
+      ]),
+    );
+
+    const updated = await service.update('stu-1', Role.MAHASISWA, 'req-1', {
+      tanggalMulai: newStart,
+      durasiHari: 2,
+      labId: 'lab-1',
+      keperluan: 'Seminar Baru',
+      items: [{ itemId: 'item-1', jumlah: 2 }],
+    });
+
+    expect(updated.tanggalMulai).toBe(newStart);
+    expect(updated.durasiHari).toBe(2);
+    expect(updated.roomId).toBeNull();
+    expect(updated.labId).toBe('lab-1');
+    expect(updated.keperluan).toBe('Seminar Baru');
+    expect(updated.barang).toEqual([{ itemId: 'item-1', jumlah: 2 }]);
+    expect(requestItemRepository.delete).toHaveBeenCalledWith({
+      loanRequestId: 'req-1',
+    });
+    expect(requestItemRepository.save).toHaveBeenCalledWith([
+      { loanRequestId: 'req-1', itemId: 'item-1', jumlah: 2 },
+    ]);
+    expect(historyRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        loanRequestId: 'req-1',
+        fromStatus: LoanRequestStatus.DIAJUKAN,
+        toStatus: LoanRequestStatus.DIAJUKAN,
+        actorId: 'stu-1',
+        actorRole: Role.MAHASISWA,
+        reason: expect.stringContaining('Perubahan pengajuan oleh peminjam'),
+      }),
+    );
+  });
+
+  it.each([
+    LoanRequestStatus.DRAFT,
+    LoanRequestStatus.DIVERIFIKASI_TU,
+    LoanRequestStatus.DIPROSES_BAUM,
+    LoanRequestStatus.DISETUJUI,
+    LoanRequestStatus.DIKELUARKAN,
+    LoanRequestStatus.SELESAI,
+    LoanRequestStatus.DITOLAK,
+  ])(
+    'UAT 25: rejects update with ConflictException when status is %s',
+    async (status) => {
+      mockDecisionRequest({
+        id: 'req-1',
+        userId: 'stu-1',
+        status,
+        roomId: 'room-1',
+        labId: null,
+      });
+
+      await expect(
+        service.update('stu-1', Role.MAHASISWA, 'req-1', {
+          keperluan: 'Coba ubah',
+        }),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(requestRepository.save).not.toHaveBeenCalled();
+      expect(requestItemRepository.delete).not.toHaveBeenCalled();
+    },
+  );
+
+  it('enforces ownership, role, existence, and validation rules on update', async () => {
+    // Non-MAHASISWA
+    await expect(
+      service.update('tu-1', Role.TU, 'req-1', { keperluan: 'Ubah' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    // Empty DTO
+    await expect(
+      service.update('stu-1', Role.MAHASISWA, 'req-1', {}),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Both roomId and labId
+    await expect(
+      service.update('stu-1', Role.MAHASISWA, 'req-1', {
+        roomId: 'room-1',
+        labId: 'lab-1',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Not found
+    mockDecisionRequest(null);
+    await expect(
+      service.update('stu-1', Role.MAHASISWA, 'missing', {
+        keperluan: 'Ubah',
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    // Other student's request
+    mockDecisionRequest({
+      id: 'req-1',
+      userId: 'stu-other',
+      status: LoanRequestStatus.DIAJUKAN,
+    });
+    await expect(
+      service.update('stu-1', Role.MAHASISWA, 'req-1', { keperluan: 'Ubah' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    // H-7 violation
+    mockDecisionRequest({
+      id: 'req-1',
+      userId: 'stu-1',
+      status: LoanRequestStatus.DIAJUKAN,
+      tanggalMulai: futureDate(10),
+      durasiHari: 1,
+      roomId: 'room-1',
+      labId: null,
+    });
+    await expect(
+      service.update('stu-1', Role.MAHASISWA, 'req-1', {
+        tanggalMulai: futureDate(3),
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Duplicate items
+    await expect(
+      service.update('stu-1', Role.MAHASISWA, 'req-1', {
+        items: [
+          { itemId: 'item-1', jumlah: 1 },
+          { itemId: 'item-1', jumlah: 2 },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    // Schedule conflict
+    mockDecisionRequest(
+      {
+        id: 'req-1',
+        userId: 'stu-1',
+        status: LoanRequestStatus.DIAJUKAN,
+        tanggalMulai: futureDate(10),
+        durasiHari: 1,
+        roomId: 'room-1',
+        labId: null,
+      },
+      { id: 'req-conflict' },
+    );
+    roomRepository.findOne.mockResolvedValue({ id: 'room-1', isActive: true });
+    await expect(
+      service.update('stu-1', Role.MAHASISWA, 'req-1', {
+        tanggalMulai: futureDate(12),
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    // Missing item
+    mockDecisionRequest({
+      id: 'req-1',
+      userId: 'stu-1',
+      status: LoanRequestStatus.DIAJUKAN,
+      tanggalMulai: futureDate(10),
+      durasiHari: 1,
+      roomId: 'room-1',
+      labId: null,
+    });
+    mockItemQueries(new Map());
+    await expect(
+      service.update('stu-1', Role.MAHASISWA, 'req-1', {
+        items: [{ itemId: 'item-missing', jumlah: 1 }],
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    // Insufficient stock
+    mockItemQueries(
+      new Map([
+        [
+          'item-1',
+          {
+            id: 'item-1',
+            nama: 'Proyektor',
+            totalStok: 3,
+            jumlahDipinjam: 2,
+            isActive: true,
+          },
+        ],
+      ]),
+    );
+    await expect(
+      service.update('stu-1', Role.MAHASISWA, 'req-1', {
+        items: [{ itemId: 'item-1', jumlah: 5 }],
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('UAT 25 (FR-18 guard): forbids uploading documents after TU verification', async () => {
+    requests.findOne.mockResolvedValue({
+      id: 'req-1',
+      userId: 'stu-1',
+      status: LoanRequestStatus.DIVERIFIKASI_TU,
+    });
+
+    await expect(
+      service.addDocument(
+        'stu-1',
+        Role.MAHASISWA,
+        'req-1',
+        LoanDocumentType.KTM,
+        {
+          originalname: 'ktm.jpg',
+          mimetype: 'image/jpeg',
+          size: 1024,
+          buffer: Buffer.from('fake'),
+        },
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('records audit log when MAHASISWA uploads a document on DRAFT or DIAJUKAN', async () => {
+    requests.findOne.mockResolvedValue({
+      id: 'req-1',
+      userId: 'stu-1',
+      status: LoanRequestStatus.DRAFT,
+    });
+
+    const savedDoc = await service.addDocument(
+      'stu-1',
+      Role.MAHASISWA,
+      'req-1',
+      LoanDocumentType.KTM,
+      {
+        originalname: 'ktm.jpg',
+        mimetype: 'image/jpeg',
+        size: 1024,
+        buffer: Buffer.from('fake'),
+      },
+    );
+
+    try {
+      expect(savedDoc.jenis).toBe(LoanDocumentType.KTM);
+      expect(historyRepository.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          loanRequestId: 'req-1',
+          fromStatus: LoanRequestStatus.DRAFT,
+          toStatus: LoanRequestStatus.DRAFT,
+          actorId: 'stu-1',
+          actorRole: Role.MAHASISWA,
+          reason: `Unggah dokumen ${LoanDocumentType.KTM}`,
+        }),
+      );
+    } finally {
+      await unlink(resolve(process.cwd(), savedDoc.storagePath)).catch(
+        () => undefined,
+      );
+    }
+  });
+
+  // ── Approval letter PDF download (UAT 29 & 33 / BR-10, testing_rules #13) ─
+  it('allows owner MAHASISWA and BAUM roles to download approval letter PDF after DISETUJUI', async () => {
+    requests.findOne.mockResolvedValue({
+      id: '550e8400-e29b-41d4-a716-446655440010',
+      userId: 'stu-1',
+      status: LoanRequestStatus.DISETUJUI,
+    });
+    const pdf = await service.getApprovalLetterPdf(
+      '550e8400-e29b-41d4-a716-446655440010',
+      'stu-1',
+      Role.MAHASISWA,
+    );
+    expect(pdf.filename).toBe(
+      'surat-persetujuan-550e8400-e29b-41d4-a716-446655440010.pdf',
+    );
+    expect(pdf.buffer.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+
+    const baumPdf = await service.getApprovalLetterPdf(
+      '550e8400-e29b-41d4-a716-446655440010',
+      'baum-1',
+      Role.BAUM_STAFF,
+    );
+    expect(baumPdf.buffer.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+  });
+
+  it('rejects PDF download before DISETUJUI (409) and for unauthorized student or cross-faculty TU (403)', async () => {
+    requests.findOne.mockResolvedValueOnce(null);
+    await expect(
+      service.getApprovalLetterPdf('missing', 'stu-1', Role.MAHASISWA),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    requests.findOne.mockResolvedValueOnce({
+      id: 'req-1',
+      userId: 'stu-1',
+      status: LoanRequestStatus.DIPROSES_BAUM,
+    });
+    await expect(
+      service.getApprovalLetterPdf('req-1', 'stu-1', Role.MAHASISWA),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    requests.findOne.mockResolvedValueOnce({
+      id: 'req-1',
+      userId: 'stu-other',
+      status: LoanRequestStatus.DISETUJUI,
+    });
+    await expect(
+      service.getApprovalLetterPdf('req-1', 'stu-1', Role.MAHASISWA),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    requests.findOne.mockResolvedValueOnce({
+      id: 'req-fti',
+      userId: 'stu-fti',
+      status: LoanRequestStatus.DISETUJUI,
+    });
+    usersRepo.findOne
+      .mockResolvedValueOnce({
+        id: 'tu-fiksi',
+        role: Role.TU,
+        fakultasId: 'fac-fiksi',
+        isActive: true,
+      })
+      .mockResolvedValueOnce({
+        id: 'stu-fti',
+        role: Role.MAHASISWA,
+        fakultasId: 'fac-fti',
+      });
+    facultiesRepo.findOne.mockResolvedValueOnce({ id: 'fac-fiksi' });
+    await expect(
+      service.getApprovalLetterPdf('req-fti', 'tu-fiksi', Role.TU),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('BUG-01: menghitung endDate kalender secara akurat (2026-12-30 + 2 hari = 2027-01-01) dan menolak jadwal bentrok di dalam transaksi', async () => {
+    const futureStart = new Date();
+    futureStart.setDate(futureStart.getDate() + 10);
+    const yyyy = futureStart.getFullYear();
+    const mm = String(futureStart.getMonth() + 1).padStart(2, '0');
+    const dd = String(futureStart.getDate()).padStart(2, '0');
+    const startYmd = `${yyyy}-${mm}-${dd}`;
+    const expectedEndYmd = new Date(
+      Date.UTC(futureStart.getFullYear(), futureStart.getMonth(), futureStart.getDate() + 2),
+    )
+      .toISOString()
+      .slice(0, 10);
+
+    // Pastikan helper addDaysToYmd tidak tergeser 1 hari pada zona waktu lokal (mis. Asia/Jakarta)
+    expect(service['addDaysToYmd']('2026-12-30', 2)).toBe('2027-01-01');
+
+    (roomsRepo as unknown as { findOne: jest.Mock }).findOne = jest
+      .fn()
+      .mockResolvedValue({ id: 'room-1', isActive: true });
+    itemsRepo.find.mockResolvedValue([
+      { id: 'item-1', nama: 'Proyektor', totalStok: 5, jumlahDipinjam: 0, isActive: true },
+    ]);
+    roomRepository.findOne.mockResolvedValue({ id: 'room-1', isActive: true });
+
+    const qbSpy = {
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue({ id: 'existing-req' }),
+    };
+    requestRepository.createQueryBuilder.mockReturnValueOnce(qbSpy);
+
+    await expect(
+      service.create(
+        'stu-1',
+        {
+          tanggalMulai: startYmd,
+          durasiHari: 2,
+          keperluan: 'Uji overlap',
+          unitKerja: 'HIMA SI',
+          penanggungJawab: 'Budi',
+          kontakPeminjam: '08123456789',
+          roomId: 'room-1',
+          items: [{ itemId: 'item-1', jumlah: 1 }],
+        },
+        Role.MAHASISWA,
+      ),
+    ).rejects.toThrow(ConflictException);
+
+    expect(roomRepository.findOne).toHaveBeenCalledWith({
+      where: { id: 'room-1', isActive: true },
+      lock: { mode: 'pessimistic_write' },
+    });
+    expect(qbSpy.andWhere).toHaveBeenCalledWith(
+      'other.tanggalMulai < :endDate',
+      { endDate: expectedEndYmd },
     );
   });
 });

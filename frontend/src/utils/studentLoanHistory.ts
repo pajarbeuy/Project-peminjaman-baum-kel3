@@ -267,3 +267,94 @@ export function filterStudentLoans(
     return searchable.some((part) => part.toLocaleLowerCase('id-ID').includes(normalizedQuery))
   })
 }
+
+export const EDITABLE_LOAN_STATUSES: readonly LoanRequestStatus[] = ['DRAFT', 'DIAJUKAN']
+
+export type StudentLoanEditDraft = {
+  tanggalMulai: string
+  durasiHari: number
+  keperluan: string
+  unitKerja: string
+  penanggungJawab: string
+  kontakPeminjam: string
+  resourceType: 'room' | 'lab'
+  resourceId: string
+}
+
+export function isLoanEditableByStudent(status: LoanRequestStatus): boolean {
+  return EDITABLE_LOAN_STATUSES.includes(status)
+}
+
+export function getLoanLockMessage(status: LoanRequestStatus): string | null {
+  if (isLoanEditableByStudent(status)) return null
+  if (status === 'DITOLAK') {
+    return 'Pengajuan yang sudah ditolak tidak dapat diubah. Silakan buat pengajuan baru dengan perbaikan sesuai alasan penolakan.'
+  }
+  return 'Pengajuan sudah diverifikasi TU sehingga terkunci dan tidak dapat diubah. Jika perlu perubahan, silakan buat pengajuan baru.'
+}
+
+export function createEditDraftFromLoan(loan: StudentLoanRequest): StudentLoanEditDraft {
+  const resourceType: 'room' | 'lab' = loan.labId && !loan.roomId ? 'lab' : 'room'
+  const resourceId = resourceType === 'room' ? (loan.roomId ?? '') : (loan.labId ?? '')
+  return {
+    tanggalMulai: loan.tanggalMulai ? loan.tanggalMulai.slice(0, 10) : '',
+    durasiHari: loan.durasiHari,
+    keperluan: loan.keperluan,
+    unitKerja: loan.unitKerja,
+    penanggungJawab: loan.penanggungJawab,
+    kontakPeminjam: loan.kontakPeminjam,
+    resourceType,
+    resourceId,
+  }
+}
+
+export function validateLoanEditDraft(draft: StudentLoanEditDraft, minDate: string): string | null {
+  if (!draft.tanggalMulai) return 'Tanggal peminjaman wajib diisi.'
+  if (draft.tanggalMulai < minDate) {
+    return `Tanggal peminjaman harus minimal H-7 (${minDate}).`
+  }
+  if (!Number.isInteger(draft.durasiHari) || draft.durasiHari < 1) {
+    return 'Durasi peminjaman harus berupa bilangan bulat minimal 1 hari.'
+  }
+  const keperluan = draft.keperluan.trim()
+  if (!keperluan) return 'Keperluan peminjaman wajib diisi.'
+  if (keperluan.length > 1000) return 'Keperluan peminjaman maksimal 1000 karakter.'
+  if (!draft.unitKerja.trim()) return 'Unit kerja wajib diisi.'
+  if (!draft.penanggungJawab.trim()) return 'Penanggung jawab wajib diisi.'
+  if (!draft.kontakPeminjam.trim()) return 'Kontak peminjam wajib diisi.'
+  if (!draft.resourceId) {
+    return `Pilih ${draft.resourceType === 'room' ? 'ruang kelas' : 'laboratorium'} terlebih dahulu.`
+  }
+  return null
+}
+
+export const APPROVAL_LETTER_STATUSES: readonly LoanRequestStatus[] = [
+  'DISETUJUI',
+  'DIKELUARKAN',
+  'SELESAI',
+]
+
+export function isApprovalLetterAvailable(status: LoanRequestStatus): boolean {
+  return APPROVAL_LETTER_STATUSES.includes(status)
+}
+
+export function getApprovalLetterEndpoint(loanId: string): string {
+  return `/loan-requests/${encodeURIComponent(loanId)}/approval-letter`
+}
+
+export function buildApprovalLetterFilename(
+  loan: Pick<StudentLoanRequest, 'id' | 'tanggalMulai'>,
+): string {
+  const datePart = loan.tanggalMulai ? loan.tanggalMulai.slice(0, 10) : 'ukri'
+  const idPart = loan.id.slice(0, 8) || 'surat'
+  return `surat-persetujuan-${datePart}-${idPart}.pdf`
+}
+
+export function buildLetterReferenceNumber(
+  loan: Pick<StudentLoanRequest, 'id' | 'createdAt'>,
+): string {
+  const parsed = new Date(loan.createdAt)
+  const year = Number.isNaN(parsed.getTime()) ? new Date().getFullYear() : parsed.getFullYear()
+  const code = (loan.id.slice(0, 8) || '00000000').toUpperCase()
+  return `BAUM/UKRI/${year}/${code}`
+}

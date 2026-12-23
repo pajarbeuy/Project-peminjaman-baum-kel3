@@ -8,7 +8,10 @@ import { randomUUID } from 'node:crypto';
 import { LoanRequest } from './entities/loan-request.entity';
 import { LoanRequestItem } from './entities/loan-request-item.entity';
 import { CreateLoanRequestDto } from './dto/create-loan-request.dto';
+import { UpdateLoanRequestDto } from './dto/update-loan-request.dto';
 import { BAUM_VISIBLE_STATUSES } from './dto/list-baum-loan-requests-query.dto';
+import { TuDecision, TuDecisionDto } from './dto/tu-decision.dto';
+import { BaumDecision, BaumDecisionDto } from './dto/baum-decision.dto';
 import { LoanRequestStatus } from '../common/enums/loan-request-status.enum';
 import { LoanDocumentType } from '../common/enums/loan-document-type.enum';
 import { LoanDocument } from './entities/loan-document.entity';
@@ -23,6 +26,9 @@ import { LoanRequestStatusHistory } from './entities/loan-request-status-history
 import { User } from '../users/entities/user.entity';
 import { Faculty } from '../faculties/entities/faculty.entity';
 import { Program } from '../programs/entities/program.entity';
+import { NotificationsService } from '../notifications/notifications.service';
+import { ApprovalLetterPdfService } from './approval-letter-pdf.service';
+import { evaluateLoanWaitSla } from '../common/utils/loan-wait-sla.util';
 
 const BAUM_NON_REJECTED_STATUSES = [
   LoanRequestStatus.DIVERIFIKASI_TU,
@@ -46,6 +52,8 @@ export class LoanRequestsService {
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(Faculty) private readonly faculties: Repository<Faculty>,
     @InjectRepository(Program) private readonly programs: Repository<Program>,
+    private readonly notificationsService: NotificationsService,
+    private readonly approvalLetterPdfService: ApprovalLetterPdfService,
   ) {}
 
   async create(userId: string, dto: CreateLoanRequestDto, role: Role): Promise<LoanRequest> {
@@ -58,15 +66,6 @@ export class LoanRequestsService {
     if (!dto.items?.length) throw new BadRequestException('Minimal satu barang harus diajukan.');
     if (dto.roomId && !(await this.rooms.findOne({ where: { id: dto.roomId, isActive: true } }))) throw new NotFoundException('Ruang tidak ditemukan.');
     if (dto.labId && !(await this.labs.findOne({ where: { id: dto.labId, isActive: true } }))) throw new NotFoundException('Laboratorium tidak ditemukan.');
-    const end = new Date(start); end.setDate(end.getDate() + dto.durasiHari);
-    const active = [LoanRequestStatus.DIAJUKAN, LoanRequestStatus.DIVERIFIKASI_TU, LoanRequestStatus.DIPROSES_BAUM, LoanRequestStatus.DISETUJUI, LoanRequestStatus.DIKELUARKAN];
-    const existing = await this.requests.createQueryBuilder('request')
-      .where('request.status IN (:...statuses)', { statuses: active })
-      .andWhere(dto.roomId ? 'request.roomId = :resourceId' : 'request.labId = :resourceId', { resourceId: dto.roomId ?? dto.labId })
-      .andWhere('request.tanggalMulai < :endDate', { endDate: end.toISOString().slice(0, 10) })
-      .andWhere('DATE_ADD(request.tanggalMulai, INTERVAL request.durasiHari DAY) > :startDate', { startDate: dto.tanggalMulai })
-      .getOne();
-    if (existing) throw new ConflictException('Ruang atau laboratorium tidak tersedia pada tanggal tersebut.');
     const ids = dto.items.map((item) => item.itemId);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Barang tidak boleh duplikat dalam satu pengajuan.');
     const dbItems = await this.items.find({ where: { id: In(ids), isActive: true } });
@@ -76,6 +75,12 @@ export class LoanRequestsService {
       if (requested.jumlah > item.totalStok - item.jumlahDipinjam) throw new ConflictException(`Stok barang ${item.nama} tidak mencukupi.`);
     }
     const request = await this.requests.manager.transaction(async (manager) => {
+      await this.assertResourceAvailableInTx(manager, {
+        roomId: dto.roomId ?? null,
+        labId: dto.labId ?? null,
+        tanggalMulai: dto.tanggalMulai,
+        durasiHari: dto.durasiHari,
+      });
       const lockedItems = await manager.getRepository(Item).createQueryBuilder('item').where('item.id IN (:...ids)', { ids }).andWhere('item.isActive = 1').setLock('pessimistic_write').getMany();
       for (const requested of dto.items) {
         const item = lockedItems.find((candidate) => candidate.id === requested.itemId);
@@ -101,8 +106,208 @@ export class LoanRequestsService {
     return request;
   }
 
-  async findMine(userId: string): Promise<LoanRequest[]> {
-    return this.requests.find({ where: { userId }, order: { createdAt: 'DESC' } });
+  async update(
+    userId: string,
+    role: Role,
+    requestId: string,
+    dto: UpdateLoanRequestDto,
+  ) {
+    if (role !== Role.MAHASISWA) {
+      throw new ForbiddenException(
+        'Hanya mahasiswa yang dapat mengubah pengajuan peminjaman.',
+      );
+    }
+
+    const changedFields = (Object.keys(dto) as Array<keyof UpdateLoanRequestDto>).filter(
+      (key) => dto[key] !== undefined,
+    );
+    if (!changedFields.length) {
+      throw new BadRequestException(
+        'Minimal satu perubahan data pengajuan harus dikirim.',
+      );
+    }
+    if (dto.roomId && dto.labId) {
+      throw new BadRequestException('Pilih tepat satu ruang atau laboratorium.');
+    }
+
+    return this.requests.manager.transaction(async (manager) => {
+      const requestRepo = manager.getRepository(LoanRequest);
+      const request = await requestRepo
+        .createQueryBuilder('request')
+        .where('request.id = :requestId', { requestId })
+        .setLock('pessimistic_write')
+        .getOne();
+      if (!request) {
+        throw new NotFoundException('Pengajuan tidak ditemukan.');
+      }
+      if (request.userId !== userId) {
+        throw new ForbiddenException(
+          'Anda tidak memiliki izin untuk mengubah pengajuan milik pengguna lain.',
+        );
+      }
+      if (request.status === LoanRequestStatus.DRAFT) {
+        throw new ConflictException(
+          'Pengajuan hanya dapat diubah saat berstatus DIAJUKAN.',
+        );
+      }
+      if (request.status !== LoanRequestStatus.DIAJUKAN) {
+        throw new ConflictException(
+          'Pengajuan yang sudah diverifikasi TU tidak dapat diubah; silakan buat pengajuan baru.',
+        );
+      }
+
+      const nextTanggalMulai = dto.tanggalMulai ?? request.tanggalMulai;
+      const nextDurasiHari = dto.durasiHari ?? request.durasiHari;
+      let nextRoomId =
+        dto.roomId !== undefined ? dto.roomId : request.roomId;
+      let nextLabId = dto.labId !== undefined ? dto.labId : request.labId;
+      if (dto.roomId && dto.labId === undefined) {
+        nextRoomId = dto.roomId;
+        nextLabId = null;
+      } else if (dto.labId && dto.roomId === undefined) {
+        nextRoomId = null;
+        nextLabId = dto.labId;
+      }
+
+      if (dto.roomId !== undefined || dto.labId !== undefined) {
+        if ((nextRoomId ? 1 : 0) + (nextLabId ? 1 : 0) !== 1) {
+          throw new BadRequestException(
+            'Pilih tepat satu ruang atau laboratorium.',
+          );
+        }
+      }
+
+      if (dto.tanggalMulai !== undefined) {
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const start = new Date(`${nextTanggalMulai}T00:00:00`);
+        const days = Math.floor((start.getTime() - today.getTime()) / 86400000);
+        if (days < 7) {
+          throw new BadRequestException('Tanggal peminjaman harus minimal H-7.');
+        }
+      }
+
+      const scheduleChanged =
+        dto.tanggalMulai !== undefined ||
+        dto.durasiHari !== undefined ||
+        dto.roomId !== undefined ||
+        dto.labId !== undefined;
+      if (scheduleChanged) {
+        if (nextRoomId) {
+          const room = await manager
+            .getRepository(Room)
+            .findOne({ where: { id: nextRoomId, isActive: true } });
+          if (!room) throw new NotFoundException('Ruang tidak ditemukan.');
+        }
+        if (nextLabId) {
+          const lab = await manager
+            .getRepository(Lab)
+            .findOne({ where: { id: nextLabId, isActive: true } });
+          if (!lab) {
+            throw new NotFoundException('Laboratorium tidak ditemukan.');
+          }
+        }
+
+        await this.assertResourceAvailableInTx(manager, {
+          roomId: nextRoomId,
+          labId: nextLabId,
+          tanggalMulai: nextTanggalMulai,
+          durasiHari: nextDurasiHari,
+          excludeRequestId: request.id,
+        });
+      }
+
+      const requestItemRepo = manager.getRepository(LoanRequestItem);
+      let currentDetails: LoanRequestItem[];
+      if (dto.items !== undefined) {
+        if (!dto.items.length) {
+          throw new BadRequestException('Minimal satu barang harus diajukan.');
+        }
+        const ids = dto.items.map((item) => item.itemId);
+        if (new Set(ids).size !== ids.length) {
+          throw new BadRequestException(
+            'Barang tidak boleh duplikat dalam satu pengajuan.',
+          );
+        }
+        const lockedItems = await manager
+          .getRepository(Item)
+          .createQueryBuilder('item')
+          .where('item.id IN (:...ids)', { ids })
+          .andWhere('item.isActive = 1')
+          .setLock('pessimistic_write')
+          .getMany();
+        if (lockedItems.length !== ids.length) {
+          throw new NotFoundException('Salah satu barang tidak ditemukan.');
+        }
+        for (const requested of dto.items) {
+          const item = lockedItems.find(
+            (candidate) => candidate.id === requested.itemId,
+          );
+          if (!item || requested.jumlah > item.totalStok - item.jumlahDipinjam) {
+            throw new ConflictException(
+              `Stok barang ${item?.nama ?? requested.itemId} tidak mencukupi.`,
+            );
+          }
+        }
+        await requestItemRepo.delete({ loanRequestId: request.id });
+        currentDetails = await requestItemRepo.save(
+          dto.items.map((item) =>
+            requestItemRepo.create({
+              loanRequestId: request.id,
+              itemId: item.itemId,
+              jumlah: item.jumlah,
+            }),
+          ),
+        );
+      } else {
+        currentDetails = await requestItemRepo.find({
+          where: { loanRequestId: request.id },
+        });
+      }
+
+      request.tanggalMulai = nextTanggalMulai;
+      request.durasiHari = nextDurasiHari;
+      request.roomId = nextRoomId;
+      request.labId = nextLabId;
+      if (dto.keperluan !== undefined) request.keperluan = dto.keperluan;
+      if (dto.unitKerja !== undefined) request.unitKerja = dto.unitKerja;
+      if (dto.penanggungJawab !== undefined) {
+        request.penanggungJawab = dto.penanggungJawab;
+      }
+      if (dto.kontakPeminjam !== undefined) {
+        request.kontakPeminjam = dto.kontakPeminjam;
+      }
+
+      const saved = await requestRepo.save(request);
+      await this.recordStatus(
+        manager,
+        saved,
+        LoanRequestStatus.DIAJUKAN,
+        LoanRequestStatus.DIAJUKAN,
+        userId,
+        role,
+        `Perubahan pengajuan oleh peminjam (${changedFields.join(', ')})`,
+      );
+
+      return {
+        ...saved,
+        barang: currentDetails.map((detail) => ({
+          itemId: detail.itemId,
+          jumlah: detail.jumlah,
+        })),
+      };
+    });
+  }
+
+  async findMine(userId: string) {
+    const requests = await this.requests.find({
+      where: { userId },
+      order: { createdAt: 'DESC' },
+    });
+    return requests.map((request) => ({
+      ...request,
+      ...evaluateLoanWaitSla(request),
+    }));
   }
 
   async findTuFacultyRequests(actorId: string) {
@@ -125,8 +330,11 @@ export class LoanRequestsService {
       throw new ForbiddenException('Pengajuan masih berstatus draft dan belum diajukan ke TU.');
     }
     const [hydrated] = await this.hydrateLoanRequests([request]);
-    const riwayatStatus = await this.getStatusHistoryWithActorNames(requestId);
-    return { ...hydrated, riwayatStatus };
+    const [riwayatStatus, notifikasiKabiro] = await Promise.all([
+      this.getStatusHistoryWithActorNames(requestId),
+      this.notificationsService.findSummaryByLoanRequest(requestId),
+    ]);
+    return { ...hydrated, riwayatStatus, notifikasiKabiro };
   }
 
   async findBaumRequests(status?: LoanRequestStatus) {
@@ -167,8 +375,11 @@ export class LoanRequestsService {
     if (!request) throw new NotFoundException('Pengajuan tidak ditemukan.');
     await this.assertBaumRequestScope(request);
     const [hydrated] = await this.hydrateLoanRequests([request]);
-    const riwayatStatus = await this.getStatusHistoryWithActorNames(requestId);
-    return { ...hydrated, riwayatStatus };
+    const [riwayatStatus, notifikasiKabiro] = await Promise.all([
+      this.getStatusHistoryWithActorNames(requestId),
+      this.notificationsService.findSummaryByLoanRequest(requestId),
+    ]);
+    return { ...hydrated, riwayatStatus, notifikasiKabiro };
   }
 
   async statusHistoryForTu(requestId: string, actorId: string): Promise<LoanRequestStatusHistory[]> {
@@ -199,10 +410,76 @@ export class LoanRequestsService {
     return this.readPrivateDocument(requestId, documentId);
   }
 
+  async getApprovalLetterPdf(
+    requestId: string,
+    actorId: string,
+    role: Role,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const request = await this.requests.findOne({ where: { id: requestId } });
+    if (!request) throw new NotFoundException('Pengajuan tidak ditemukan.');
+
+    if (role === Role.MAHASISWA) {
+      if (request.userId !== actorId) {
+        throw new ForbiddenException(
+          'Anda tidak memiliki izin untuk mengunduh surat pengajuan pengguna lain.',
+        );
+      }
+    } else if (role === Role.TU) {
+      await this.assertTuRequestScope(request, actorId, this.users);
+    } else if (
+      ![Role.BAUM_STAFF, Role.KABAG_UMUM, Role.KABIRO].includes(role)
+    ) {
+      throw new ForbiddenException(
+        'Role tidak berwenang mengunduh surat persetujuan.',
+      );
+    }
+
+    if (
+      ![
+        LoanRequestStatus.DISETUJUI,
+        LoanRequestStatus.DIKELUARKAN,
+        LoanRequestStatus.SELESAI,
+      ].includes(request.status)
+    ) {
+      throw new ConflictException(
+        'Surat persetujuan PDF hanya tersedia setelah pengajuan disetujui.',
+      );
+    }
+
+    let buffer = await this.approvalLetterPdfService.readExisting(request.id);
+    if (!buffer) {
+      const approvalEntry = await this.statusHistories.findOne({
+        where: {
+          loanRequestId: request.id,
+          toStatus: LoanRequestStatus.DISETUJUI,
+        },
+        order: { createdAt: 'DESC' },
+      });
+      buffer = await this.generateApprovalLetterForRequest(
+        request,
+        approvalEntry?.actorId ?? actorId,
+        approvalEntry?.createdAt ?? new Date(),
+      );
+    }
+
+    return {
+      buffer,
+      filename: `surat-persetujuan-${request.id}.pdf`,
+    };
+  }
+
   async addDocument(userId: string, role: Role, requestId: string, jenis: string, file: UploadedDocumentFile): Promise<LoanDocument> {
     if (role !== Role.MAHASISWA) throw new ForbiddenException('Hanya mahasiswa yang dapat mengunggah dokumen pengajuan.');
     const request = await this.requests.findOne({ where: { id: requestId, userId } });
     if (!request) throw new NotFoundException('Pengajuan tidak ditemukan.');
+    if (
+      request.status !== LoanRequestStatus.DRAFT &&
+      request.status !== LoanRequestStatus.DIAJUKAN
+    ) {
+      throw new ConflictException(
+        'Pengajuan yang sudah diverifikasi TU tidak dapat diubah; silakan buat pengajuan baru.',
+      );
+    }
     if (!Object.values(LoanDocumentType).includes(jenis as LoanDocumentType)) throw new BadRequestException('Jenis dokumen tidak valid.');
     const allowed = ['application/pdf', 'image/jpeg', 'image/png'];
     if (!allowed.includes(file.mimetype)) throw new BadRequestException('Format dokumen tidak didukung.');
@@ -212,7 +489,29 @@ export class LoanRequestsService {
     const absolutePath = join(process.cwd(), relativePath);
     await mkdir(join(process.cwd(), 'storage', 'private', 'documents'), { recursive: true });
     await writeFile(absolutePath, file.buffer);
-    return this.documents.save(this.documents.create({ loanRequestId: requestId, jenis: jenis as LoanDocumentType, namaAsli: file.originalname, mimeType: file.mimetype, ukuran: file.size, storagePath: relativePath }));
+    return this.requests.manager.transaction(async (manager) => {
+      const docRepo = manager.getRepository(LoanDocument);
+      const savedDoc = await docRepo.save(
+        docRepo.create({
+          loanRequestId: requestId,
+          jenis: jenis as LoanDocumentType,
+          namaAsli: file.originalname,
+          mimeType: file.mimetype,
+          ukuran: file.size,
+          storagePath: relativePath,
+        }),
+      );
+      await this.recordStatus(
+        manager,
+        request,
+        request.status,
+        request.status,
+        userId,
+        role,
+        `Unggah dokumen ${jenis}`,
+      );
+      return savedDoc;
+    });
   }
 
   async submit(userId: string, requestId: string, role: Role): Promise<LoanRequest> {
@@ -246,12 +545,124 @@ export class LoanRequestsService {
       lockedRequest.status = LoanRequestStatus.DIAJUKAN;
       const saved = await manager.getRepository(LoanRequest).save(lockedRequest);
       await this.recordStatus(manager, saved, previousStatus, saved.status, userId, role, null);
+      await this.notificationsService.notifyStatusChange(manager, {
+        loanRequest: saved,
+        toStatus: saved.status,
+        actorId: userId,
+        actorRole: role,
+        reason: null,
+      });
       return saved;
     });
   }
 
+  async decideByTu(
+    requestId: string,
+    actorId: string,
+    role: Role,
+    dto: TuDecisionDto,
+  ): Promise<LoanRequest> {
+    if (role !== Role.TU) {
+      throw new ForbiddenException(
+        'Hanya TU fakultas yang dapat memberikan keputusan verifikasi tahap pertama.',
+      );
+    }
+    if (dto.keputusan === TuDecision.SETUJU) {
+      return this.transition(requestId, actorId, role, 'verify');
+    }
+    if (dto.keputusan === TuDecision.TOLAK) {
+      if (!dto.alasan?.trim()) {
+        throw new BadRequestException('Alasan penolakan wajib diisi.');
+      }
+      return this.transition(requestId, actorId, role, 'reject', dto.alasan);
+    }
+    throw new BadRequestException('Keputusan TU tidak valid.');
+  }
+
+  async decideByBaum(
+    requestId: string,
+    actorId: string,
+    role: Role,
+    dto: BaumDecisionDto,
+  ): Promise<LoanRequest> {
+    if (role !== Role.KABAG_UMUM) {
+      throw new ForbiddenException(
+        'Hanya Kabag Umum yang berwenang mengambil keputusan akhir (BR-04).',
+      );
+    }
+    if (dto.keputusan === BaumDecision.TOLAK && !dto.alasan?.trim()) {
+      throw new BadRequestException('Alasan penolakan wajib diisi.');
+    }
+    if (
+      dto.keputusan !== BaumDecision.SETUJU &&
+      dto.keputusan !== BaumDecision.TOLAK
+    ) {
+      throw new BadRequestException('Keputusan BAUM tidak valid.');
+    }
+
+    const saved = await this.requests.manager.transaction(async (manager) => {
+      const request = await manager
+        .getRepository(LoanRequest)
+        .createQueryBuilder('request')
+        .where('request.id = :requestId', { requestId })
+        .setLock('pessimistic_write')
+        .getOne();
+      if (!request) throw new NotFoundException('Pengajuan tidak ditemukan.');
+      if (request.status !== LoanRequestStatus.DIPROSES_BAUM) {
+        throw new ConflictException(
+          'Keputusan akhir hanya dapat diberikan pada pengajuan berstatus DIPROSES_BAUM.',
+        );
+      }
+
+      const previousStatus = request.status;
+      let auditReason: string | null = null;
+      if (dto.keputusan === BaumDecision.SETUJU) {
+        await this.assertAvailabilityForDecision(manager, request);
+        request.status = LoanRequestStatus.DISETUJUI;
+        request.rejectionReason = null;
+      } else {
+        request.status = LoanRequestStatus.DITOLAK;
+        request.rejectionReason = dto.alasan!.trim();
+        auditReason = request.rejectionReason;
+      }
+
+      const persisted = await manager.getRepository(LoanRequest).save(request);
+      await this.recordStatus(
+        manager,
+        persisted,
+        previousStatus,
+        persisted.status,
+        actorId,
+        role,
+        auditReason,
+      );
+      await this.notificationsService.notifyStatusChange(manager, {
+        loanRequest: persisted,
+        toStatus: persisted.status,
+        actorId,
+        actorRole: role,
+        reason: auditReason,
+      });
+      await this.notificationsService.notifyKabiroDecision(manager, {
+        loanRequest: persisted,
+        decisionStatus: persisted.status as
+          | LoanRequestStatus.DISETUJUI
+          | LoanRequestStatus.DITOLAK,
+        actorId,
+        actorRole: role,
+        reason: auditReason,
+      });
+      return persisted;
+    });
+
+    if (saved.status === LoanRequestStatus.DISETUJUI) {
+      await this.generateApprovalLetterForRequest(saved, actorId, new Date());
+    }
+    return saved;
+  }
+
   async transition(requestId: string, actorId: string, role: Role, action: 'verify' | 'process' | 'approve' | 'reject', reason?: string): Promise<LoanRequest> {
-    return this.requests.manager.transaction(async (manager) => {
+    const saved = await this.requests.manager.transaction(async (manager) => {
       const request = await manager.getRepository(LoanRequest).createQueryBuilder('request').where('request.id = :requestId', { requestId }).setLock('pessimistic_write').getOne();
       if (!request) throw new NotFoundException('Pengajuan tidak ditemukan.');
 
@@ -297,10 +708,36 @@ export class LoanRequestsService {
         throw new ConflictException('Transisi status atau role tidak valid.');
       }
 
-      const saved = await manager.getRepository(LoanRequest).save(request);
-      await this.recordStatus(manager, saved, previousStatus, saved.status, actorId, role, auditReason);
-      return saved;
+      const persisted = await manager.getRepository(LoanRequest).save(request);
+      await this.recordStatus(manager, persisted, previousStatus, persisted.status, actorId, role, auditReason);
+      await this.notificationsService.notifyStatusChange(manager, {
+        loanRequest: persisted,
+        toStatus: persisted.status,
+        actorId,
+        actorRole: role,
+        reason: auditReason,
+      });
+      if (
+        persisted.status === LoanRequestStatus.DISETUJUI ||
+        (persisted.status === LoanRequestStatus.DITOLAK && role === Role.KABAG_UMUM)
+      ) {
+        await this.notificationsService.notifyKabiroDecision(manager, {
+          loanRequest: persisted,
+          decisionStatus: persisted.status as
+            | LoanRequestStatus.DISETUJUI
+            | LoanRequestStatus.DITOLAK,
+          actorId,
+          actorRole: role,
+          reason: auditReason,
+        });
+      }
+      return persisted;
     });
+
+    if (saved.status === LoanRequestStatus.DISETUJUI) {
+      await this.generateApprovalLetterForRequest(saved, actorId, new Date());
+    }
+    return saved;
   }
 
   async handover(requestId: string, actorId: string): Promise<LoanRequest> {
@@ -338,6 +775,13 @@ export class LoanRequestsService {
       request.status = type === StockMovementType.KELUAR ? LoanRequestStatus.DIKELUARKAN : LoanRequestStatus.SELESAI;
       const saved = await manager.getRepository(LoanRequest).save(request);
       await this.recordStatus(manager, saved, previousStatus, saved.status, actorId, Role.BAUM_STAFF, null);
+      await this.notificationsService.notifyStatusChange(manager, {
+        loanRequest: saved,
+        toStatus: saved.status,
+        actorId,
+        actorRole: Role.BAUM_STAFF,
+        reason: null,
+      });
       return saved;
     });
   }
@@ -391,6 +835,7 @@ export class LoanRequestsService {
       const lab = request.labId ? labsById.get(request.labId) ?? null : null;
       return {
         ...request,
+        ...evaluateLoanWaitSla(request),
         peminjam: student
           ? {
               id: student.id,
@@ -477,6 +922,153 @@ export class LoanRequestsService {
     const student = await users.findOne({ where: { id: request.userId }, select: { id: true, role: true, fakultasId: true, nim: true, namaLengkap: true, email: true, programId: true, isActive: true } });
     if (!student || student.role !== Role.MAHASISWA || student.fakultasId !== facultyId) throw new ForbiddenException('TU tidak dapat mengakses pengajuan dari fakultas lain.');
     return student;
+  }
+
+  private async assertAvailabilityForDecision(
+    manager: EntityManager,
+    request: LoanRequest,
+  ): Promise<void> {
+    if (request.roomId) {
+      const room = await manager
+        .getRepository(Room)
+        .findOne({ where: { id: request.roomId, isActive: true } });
+      if (!room) throw new NotFoundException('Ruang tidak ditemukan atau tidak aktif.');
+    } else if (request.labId) {
+      const lab = await manager
+        .getRepository(Lab)
+        .findOne({ where: { id: request.labId, isActive: true } });
+      if (!lab) throw new NotFoundException('Laboratorium tidak ditemukan atau tidak aktif.');
+    } else {
+      throw new BadRequestException('Pengajuan tidak memiliki ruang atau laboratorium.');
+    }
+
+    await this.assertResourceAvailableInTx(manager, {
+      roomId: request.roomId,
+      labId: request.labId,
+      tanggalMulai: request.tanggalMulai,
+      durasiHari: request.durasiHari,
+      excludeRequestId: request.id,
+    });
+
+    const details = await manager
+      .getRepository(LoanRequestItem)
+      .find({ where: { loanRequestId: request.id } });
+    if (!details.length) {
+      throw new BadRequestException('Pengajuan tidak memiliki daftar barang.');
+    }
+    const itemIds = details.map((detail) => detail.itemId);
+    const lockedItems = await manager
+      .getRepository(Item)
+      .createQueryBuilder('item')
+      .where('item.id IN (:...ids)', { ids: itemIds })
+      .andWhere('item.isActive = 1')
+      .setLock('pessimistic_write')
+      .getMany();
+    for (const detail of details) {
+      const item = lockedItems.find((candidate) => candidate.id === detail.itemId);
+      if (!item || detail.jumlah > item.totalStok - item.jumlahDipinjam) {
+        throw new ConflictException(
+          `Stok barang ${item?.nama ?? detail.itemId} tidak mencukupi.`,
+        );
+      }
+    }
+  }
+
+  private async generateApprovalLetterForRequest(
+    request: LoanRequest,
+    approverId: string,
+    approvedAt: Date,
+  ): Promise<Buffer> {
+    const [hydrated] = await this.hydrateLoanRequests([request]);
+    const approver = await this.users.findOne({
+      where: { id: approverId },
+      select: { id: true, namaLengkap: true },
+    });
+    return this.approvalLetterPdfService.generateAndSave({
+      requestId: request.id,
+      tanggalMulai: request.tanggalMulai,
+      durasiHari: request.durasiHari,
+      keperluan: request.keperluan,
+      unitKerja: request.unitKerja,
+      penanggungJawab: request.penanggungJawab,
+      kontakPeminjam: request.kontakPeminjam,
+      approvedAt,
+      approverName: approver?.namaLengkap ?? 'Kepala Bagian Umum UKRI',
+      peminjam: hydrated?.peminjam ?? null,
+      ruang: hydrated?.ruang ?? null,
+      laboratorium: hydrated?.laboratorium ?? null,
+      barang: hydrated?.barang ?? [],
+    });
+  }
+
+  private async assertResourceAvailableInTx(
+    manager: EntityManager,
+    params: {
+      roomId: string | null;
+      labId: string | null;
+      tanggalMulai: string;
+      durasiHari: number;
+      excludeRequestId?: string;
+    },
+  ): Promise<void> {
+    if (params.roomId) {
+      await manager.getRepository(Room).findOne({
+        where: { id: params.roomId, isActive: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+    } else if (params.labId) {
+      await manager.getRepository(Lab).findOne({
+        where: { id: params.labId, isActive: true },
+        lock: { mode: 'pessimistic_write' },
+      });
+    }
+
+    const endDate = this.addDaysToYmd(params.tanggalMulai, params.durasiHari);
+    const activeStatuses = [
+      LoanRequestStatus.DIAJUKAN,
+      LoanRequestStatus.DIVERIFIKASI_TU,
+      LoanRequestStatus.DIPROSES_BAUM,
+      LoanRequestStatus.DISETUJUI,
+      LoanRequestStatus.DIKELUARKAN,
+    ];
+
+    const query = manager
+      .getRepository(LoanRequest)
+      .createQueryBuilder('other')
+      .where('other.status IN (:...statuses)', { statuses: activeStatuses });
+
+    if (params.excludeRequestId) {
+      query.andWhere('other.id != :requestId', {
+        requestId: params.excludeRequestId,
+      });
+    }
+
+    const conflict = await query
+      .andWhere(
+        params.roomId
+          ? 'other.roomId = :resourceId'
+          : 'other.labId = :resourceId',
+        { resourceId: params.roomId ?? params.labId },
+      )
+      .andWhere('other.tanggalMulai < :endDate', { endDate })
+      .andWhere(
+        'DATE_ADD(other.tanggalMulai, INTERVAL other.durasiHari DAY) > :startDate',
+        { startDate: params.tanggalMulai },
+      )
+      .getOne();
+
+    if (conflict) {
+      throw new ConflictException(
+        'Ruang atau laboratorium tidak tersedia pada tanggal tersebut.',
+      );
+    }
+  }
+
+  private addDaysToYmd(ymd: string, days: number): string {
+    const [year, month, day] = ymd.split('-').map(Number);
+    return new Date(Date.UTC(year, month - 1, day + days))
+      .toISOString()
+      .slice(0, 10);
   }
 
   private async recordStatus(manager: EntityManager, request: LoanRequest, fromStatus: LoanRequestStatus | null, toStatus: LoanRequestStatus, actorId: string, actorRole: Role, reason: string | null): Promise<void> {
