@@ -151,8 +151,10 @@ export class LoanRequestsController {
 
   @Post(':id/approve')
   @UseGuards(RolesGuard)
-  @Roles(Role.BAUM_STAFF, Role.KABAG_UMUM)
-  @ApiOperation({ summary: 'Menyetujui pengajuan peminjaman' })
+  @Roles(Role.KABAG_UMUM)
+  @ApiOperation({
+    summary: 'Menyetujui pengajuan peminjaman (keputusan akhir khusus Kabag Umum)',
+  })
   approve(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
     return this.service.transition(id, user.sub, user.role, 'approve');
   }
