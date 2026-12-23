@@ -1,14 +1,46 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { apiRequest } from './services/api'
-import LoanApprovalPanel from './components/LoanApprovalPanel'
-import StudentLoanHistory from './components/StudentLoanHistory'
-import { getApprovalNavLabel, isStaffReviewerRole } from './utils/loanApproval'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { ApiError, apiRequest } from './services/api'
 import {
-  buildStudentNotifications,
-  getStudentStorageKey,
-  readStoredNotificationKeys,
-  type StudentLoanRequest,
-} from './utils/studentLoanHistory'
+  createClientRateLimiter,
+  sanitizeSingleLineInput,
+  sanitizeTextInput,
+  validateLoanFormInput,
+  validateMasterItemInput,
+  validateUploadFile,
+} from './utils/security'
+import NotificationBell from './components/NotificationBell'
+import NotificationToast from './components/NotificationToast'
+const LoanApprovalPanel = lazy(() => import('./components/LoanApprovalPanel'))
+const StudentLoanHistory = lazy(() => import('./components/StudentLoanHistory'))
+const StudentEditLoanPage = lazy(() => import('./components/StudentEditLoanPage'))
+const StudentApprovalLetterPage = lazy(() => import('./components/StudentApprovalLetterPage'))
+const HandoverPanel = lazy(() => import('./components/HandoverPanel'))
+const ReturnPanel = lazy(() => import('./components/ReturnPanel'))
+const DashboardPanel = lazy(() => import('./components/DashboardPanel'))
+const NotificationCenter = lazy(() => import('./components/NotificationCenter'))
+const TuAccountsPanel = lazy(() => import('./components/TuAccountsPanel'))
+const DailyFindingsPanel = lazy(() => import('./components/DailyFindingsPanel'))
+import { canManageTuAccounts } from './utils/tuAccounts'
+import { canAccessDailyFindings } from './utils/dailyFindings'
+import { getApprovalNavLabel, isStaffReviewerRole } from './utils/loanApproval'
+import { canAccessHandover } from './utils/handover'
+import { canAccessReturnPage } from './utils/returnInspection'
+import { canViewDashboard } from './utils/dashboard'
+import {
+  NOTIFICATION_POLL_INTERVAL_MS,
+  createManualStatusNotification,
+  detectNotificationChanges,
+  getNotificationListEndpoint,
+  getNotificationUserKey,
+  loadNotificationStore,
+  saveNotificationStore,
+  type ManualStatusTransitionPayload,
+  type NotificationItem,
+  type NotificationResourceLookup,
+  type NotificationSourceLoan,
+  type NotificationStore,
+} from './utils/notifications'
+import type { StudentLoanRequest } from './utils/studentLoanHistory'
 import './SprintTwo.css'
 
 type User = { namaLengkap: string; role: string }
@@ -19,7 +51,7 @@ type Room = { id: string; kode: string; lantai: number; nomor: number; isActive?
 type Lab = { id: string; kode: string; nama: string; pengelola: string | null }
 type Item = { id: string; kode: string; nama: string; kategori: string; totalStok: number; jumlahDipinjam: number; stokTersedia: number; isActive?: boolean }
 type Loan = { id: string; status: string }
-type Page = 'master' | 'availability' | 'booking' | 'history' | 'approvals'
+type Page = 'dashboard' | 'notifications' | 'tu-accounts' | 'daily-findings' | 'master' | 'availability' | 'booking' | 'history' | 'edit-loan' | 'approval-letter' | 'approvals' | 'handover' | 'return'
 type ResourceState<T> = { data: T[]; loading: boolean; error: string }
 type DocumentKind = 'SURAT_BIDANG_3' | 'KTM' | 'BIODATA_ORMAWA'
 
@@ -38,8 +70,12 @@ const documentLabels: Record<DocumentKind, string> = {
   KTM: 'Kartu Tanda Mahasiswa (KTM)',
   BIODATA_ORMAWA: 'Biodata Ormawa',
 }
-const allowedMimeTypes = ['application/pdf', 'image/jpeg', 'image/png']
 const maxUploadBytes = Number(import.meta.env.VITE_UPLOAD_MAX_BYTES ?? 10 * 1024 * 1024)
+const loanSubmitLimiter = createClientRateLimiter({
+  maxAttempts: 5,
+  windowMs: 60_000,
+  cooldownMs: 15_000,
+})
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Terjadi kesalahan. Silakan coba lagi.'
@@ -72,7 +108,7 @@ function StateMessage({ state, retry }: { state: ResourceState<unknown>; retry: 
   return null
 }
 
-function MasterData() {
+function MasterData({ user }: { user: User }) {
   const [category, setCategory] = useState('Fakultas')
   const [refreshKey, setRefreshKey] = useState(0)
   const [query, setQuery] = useState('')
@@ -85,7 +121,7 @@ function MasterData() {
   const [itemForm, setItemForm] = useState<Item | null>(null)
   const [saving, setSaving] = useState(false)
   const [actionError, setActionError] = useState('')
-  const isBaum = sessionStorage.getItem('baum.user')?.includes('BAUM_STAFF') ?? false
+  const isBaum = user.role === 'BAUM_STAFF'
   const categories = ['Fakultas', 'Program studi', 'Ruang kelas', 'Laboratorium', 'Barang dan stok']
   const selectedState = category === 'Fakultas' ? faculties : category === 'Program studi' ? programs : category === 'Ruang kelas' ? rooms : category === 'Laboratorium' ? labs : items
   const selectedData = useMemo(() => selectedState.data.filter((entry) => JSON.stringify(entry).toLocaleLowerCase().includes(query.toLocaleLowerCase())), [selectedState.data, query])
@@ -94,10 +130,18 @@ function MasterData() {
   async function saveItem(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!itemForm) return
-    setSaving(true); setActionError('')
-    const body = { kode: itemForm.kode, nama: itemForm.nama, kategori: itemForm.kategori, totalStok: Number(itemForm.totalStok) }
+    setActionError('')
+    const sanitized = {
+      kode: sanitizeSingleLineInput(itemForm.kode, 40),
+      nama: sanitizeSingleLineInput(itemForm.nama, 120),
+      kategori: sanitizeSingleLineInput(itemForm.kategori, 80),
+      totalStok: Number(itemForm.totalStok),
+    }
+    const validationError = validateMasterItemInput(sanitized)
+    if (validationError) { setActionError(validationError); return }
+    setSaving(true)
     try {
-      await apiRequest(itemForm.id ? `/items/${itemForm.id}` : '/items', { method: itemForm.id ? 'PATCH' : 'POST', body: JSON.stringify(body) })
+      await apiRequest(itemForm.id ? `/items/${itemForm.id}` : '/items', { method: itemForm.id ? 'PATCH' : 'POST', body: JSON.stringify(sanitized) })
       setItemForm(null); retry()
     } catch (error) { setActionError(errorMessage(error)) } finally { setSaving(false) }
   }
@@ -122,7 +166,7 @@ function MasterData() {
       })}</tbody></table></div>}
     </>}
     {category !== 'Barang dan stok' && <p className="st-note">Endpoint pengelolaan untuk data ini belum tersedia; halaman ini hanya menampilkan data.</p>}
-    {itemForm && <div className="st-modal-backdrop" role="presentation"><section className="st-modal" role="dialog" aria-modal="true" aria-labelledby="item-form-title"><button className="st-modal-close" onClick={() => setItemForm(null)} aria-label="Tutup">×</button><h2 id="item-form-title">{itemForm.id ? 'Edit barang' : 'Tambah barang'}</h2><form className="st-form" onSubmit={(event) => void saveItem(event)}><label>Kode barang<input required value={itemForm.kode} onChange={(event) => setItemForm({ ...itemForm, kode: event.target.value })} /></label><label>Nama barang<input required value={itemForm.nama} onChange={(event) => setItemForm({ ...itemForm, nama: event.target.value })} /></label><label>Kategori<input required value={itemForm.kategori} onChange={(event) => setItemForm({ ...itemForm, kategori: event.target.value })} /></label><label>Total stok<input type="number" min="0" step="1" required value={itemForm.totalStok} onChange={(event) => setItemForm({ ...itemForm, totalStok: Number(event.target.value) })} /></label>{actionError && <p className="st-form-error" role="alert">{actionError}</p>}<div className="st-row-actions"><button type="button" className="st-button st-button-secondary" onClick={() => setItemForm(null)}>Batal</button><button className="st-button" disabled={saving}>{saving ? 'Menyimpan…' : 'Simpan'}</button></div></form></section></div>}
+    {itemForm && <div className="st-modal-backdrop" role="presentation"><section className="st-modal" role="dialog" aria-modal="true" aria-labelledby="item-form-title"><button className="st-modal-close" onClick={() => setItemForm(null)} aria-label="Tutup">×</button><h2 id="item-form-title">{itemForm.id ? 'Edit barang' : 'Tambah barang'}</h2><form className="st-form" onSubmit={(event) => void saveItem(event)}><label>Kode barang<input required maxLength={40} value={itemForm.kode} onChange={(event) => setItemForm({ ...itemForm, kode: event.target.value })} /></label><label>Nama barang<input required maxLength={120} value={itemForm.nama} onChange={(event) => setItemForm({ ...itemForm, nama: event.target.value })} /></label><label>Kategori<input required maxLength={80} value={itemForm.kategori} onChange={(event) => setItemForm({ ...itemForm, kategori: event.target.value })} /></label><label>Total stok<input type="number" min="0" max="100000" step="1" required value={itemForm.totalStok} onChange={(event) => setItemForm({ ...itemForm, totalStok: Number(event.target.value) })} /></label>{actionError && <p className="st-form-error" role="alert">{actionError}</p>}<div className="st-row-actions"><button type="button" className="st-button st-button-secondary" onClick={() => setItemForm(null)}>Batal</button><button className="st-button" disabled={saving}>{saving ? 'Menyimpan…' : 'Simpan'}</button></div></form></section></div>}
   </section>
 }
 
@@ -418,10 +462,12 @@ function NewLoan({
   user,
   defaultRoomId = '',
   onViewHistory,
+  onStatusTransition,
 }: {
   user: User
   defaultRoomId?: string
   onViewHistory?: () => void
+  onStatusTransition?: (payload: ManualStatusTransitionPayload) => void
 }) {
   const rooms = useResource<Room>('/rooms')
   const labs = useResource<Lab>('/labs')
@@ -437,6 +483,7 @@ function NewLoan({
   const [uploaded, setUploaded] = useState<DocumentKind[]>([])
   const [uploadingDocument, setUploadingDocument] = useState<DocumentKind | null>(null)
   const [busy, setBusy] = useState(false)
+  const [cooldownSeconds, setCooldownSeconds] = useState(0)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState<Loan | null>(null)
   const eligibleDate = new Date(); eligibleDate.setDate(eligibleDate.getDate() + 7)
@@ -444,6 +491,15 @@ function NewLoan({
   const isStudent = user.role === 'MAHASISWA'
   const requiredKinds: DocumentKind[] = isStudent ? ['SURAT_BIDANG_3', 'KTM', 'BIODATA_ORMAWA'] : ['SURAT_BIDANG_3', 'BIODATA_ORMAWA']
   const lookup = new Map(items.data.map((item) => [item.id, item]))
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return
+    const timer = window.setInterval(() => {
+      const remaining = loanSubmitLimiter.check().retryAfterSeconds
+      setCooldownSeconds(remaining)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [cooldownSeconds])
 
   const roomFloors = useMemo(() => {
     const existing = rooms.data.map((r) => Number(r.lantai)).filter((n) => Number.isInteger(n) && n > 0)
@@ -456,10 +512,17 @@ function NewLoan({
   }, [rooms.data, bookingFloorFilter])
 
   const setLine = (index: number, patch: Partial<(typeof itemLines)[number]>) => setItemLines((current) => current.map((line, position) => position === index ? { ...line, ...patch } : line))
-  const changeFile = (kind: DocumentKind, file?: File) => {
-    if (file && !allowedMimeTypes.includes(file.type)) { setError('Format dokumen harus PDF, JPG, atau PNG.'); return }
-    if (file && file.size > maxUploadBytes) { setError(`Ukuran file melebihi batas ${Math.ceil(maxUploadBytes / 1024 / 1024)} MB.`); return }
-    setError(''); setDocuments((current) => ({ ...current, [kind]: file }))
+  const changeFile = async (kind: DocumentKind, file?: File, input?: HTMLInputElement) => {
+    if (!file) return
+    const validationError = await validateUploadFile(file, maxUploadBytes)
+    if (validationError) {
+      setError(validationError)
+      if (input) input.value = ''
+      setDocuments((current) => ({ ...current, [kind]: undefined }))
+      return
+    }
+    setError('')
+    setDocuments((current) => ({ ...current, [kind]: file }))
   }
   const validDate = date >= minDate
   const lineError = itemLines.some((line) => !line.itemId || !Number.isInteger(line.jumlah) || line.jumlah < 1 || line.jumlah > (lookup.get(line.itemId)?.stokTersedia ?? 0))
@@ -467,22 +530,55 @@ function NewLoan({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(''); setSuccess(null)
+    const limitStatus = loanSubmitLimiter.check()
+    if (!limitStatus.allowed) {
+      setCooldownSeconds(limitStatus.retryAfterSeconds)
+      setError(`Terlalu banyak percobaan pengiriman. Tunggu ${limitStatus.retryAfterSeconds} detik sebelum mencoba lagi.`)
+      return
+    }
     if (!validDate) { setError('Tanggal peminjaman harus minimal tujuh hari dari hari ini (H-7).'); return }
     if (lineError) { setError('Pilih barang dan jumlah yang tidak melebihi stok tersedia.'); return }
     if (docsMissing) { setError('Lengkapi semua dokumen wajib sebelum mengirim pengajuan.'); return }
+
+    const form = new FormData(event.currentTarget)
+    const chosenResourceId = sanitizeSingleLineInput(selectedResourceId || String(form.get('resourceId') || ''), 120)
+    const sanitizedKeperluan = sanitizeTextInput(String(form.get('keperluan') ?? ''), 1000)
+    const sanitizedUnitKerja = sanitizeSingleLineInput(String(form.get('unitKerja') ?? ''), 120)
+    const sanitizedPenanggungJawab = sanitizeSingleLineInput(String(form.get('penanggungJawab') ?? ''), 120)
+    const sanitizedKontak = sanitizeSingleLineInput(String(form.get('kontakPeminjam') ?? ''), 20)
+
+    if (!requestId) {
+      const formValidationError = validateLoanFormInput({
+        tanggalMulai: date,
+        minDate,
+        durasiHari: Number(durasi),
+        keperluan: sanitizedKeperluan,
+        unitKerja: sanitizedUnitKerja,
+        penanggungJawab: sanitizedPenanggungJawab,
+        kontakPeminjam: sanitizedKontak,
+        resourceId: chosenResourceId,
+      })
+      if (formValidationError) { setError(formValidationError); return }
+    }
+
+    for (const kind of requiredKinds) {
+      const file = documents[kind]
+      if (!file || uploaded.includes(kind)) continue
+      const fileValidationError = await validateUploadFile(file, maxUploadBytes)
+      if (fileValidationError) { setError(`${documentLabels[kind]}: ${fileValidationError}`); return }
+    }
+
     setBusy(true)
     try {
       let currentId = requestId
       if (!currentId) {
-        const form = new FormData(event.currentTarget)
-        const chosenResourceId = selectedResourceId || String(form.get('resourceId') || '')
         const body = {
           tanggalMulai: date,
           durasiHari: Number(durasi),
-          keperluan: form.get('keperluan'),
-          unitKerja: form.get('unitKerja'),
-          penanggungJawab: form.get('penanggungJawab'),
-          kontakPeminjam: form.get('kontakPeminjam'),
+          keperluan: sanitizedKeperluan,
+          unitKerja: sanitizedUnitKerja,
+          penanggungJawab: sanitizedPenanggungJawab,
+          kontakPeminjam: sanitizedKontak,
           ...(resourceType === 'room' ? { roomId: chosenResourceId } : { labId: chosenResourceId }),
           items: itemLines.map((line) => ({ itemId: line.itemId, jumlah: Number(line.jumlah) })),
         }
@@ -499,8 +595,36 @@ function NewLoan({
         setUploadingDocument(null)
       }
       const submitted = await apiRequest<Loan>(`/loan-requests/${currentId}/submit`, { method: 'POST' })
+      const roomPick = rooms.data.find((r) => r.id === chosenResourceId)
+      const labPick = labs.data.find((l) => l.id === chosenResourceId)
+      const resourceLabel = resourceType === 'room'
+        ? (roomPick ? `Ruang ${roomPick.kode} · Lt. ${roomPick.lantai}` : 'Ruang kelas')
+        : (labPick ? `${labPick.nama} · ${labPick.kode}` : 'Laboratorium')
+      onStatusTransition?.({
+        loanId: submitted.id || currentId,
+        fromStatus: 'DRAFT',
+        toStatus: 'DIAJUKAN',
+        resourceLabel,
+        keperluan: sanitizedKeperluan || 'Pengajuan peminjaman sarana',
+        actorRole: user.role,
+        actorName: user.namaLengkap,
+      })
+      loanSubmitLimiter.reset()
+      setCooldownSeconds(0)
       setSuccess(submitted); setRequestId(''); setUploaded([]); setDocuments({})
-    } catch (caught) { setUploadingDocument(null); setError(errorMessage(caught)) } finally { setBusy(false) }
+    } catch (caught) {
+      setUploadingDocument(null)
+      if (caught instanceof ApiError && caught.status === 429) {
+        const lockState = loanSubmitLimiter.lockFor(caught.retryAfterSeconds ?? 15)
+        setCooldownSeconds(lockState.retryAfterSeconds)
+      } else {
+        const attemptState = loanSubmitLimiter.record()
+        if (!attemptState.allowed) {
+          setCooldownSeconds(attemptState.retryAfterSeconds)
+        }
+      }
+      setError(errorMessage(caught))
+    } finally { setBusy(false) }
   }
 
   if (!isStudent) return <section className="st-page"><div className="st-alert" role="alert">Hanya mahasiswa yang dapat mengajukan peminjaman.</div></section>
@@ -560,6 +684,7 @@ function NewLoan({
                 id="durasi-hari"
                 type="number"
                 min="1"
+                max="30"
                 step="1"
                 required
                 value={durasi}
@@ -588,6 +713,7 @@ function NewLoan({
               <input
                 id="unit-kerja-input"
                 name="unitKerja"
+                maxLength={120}
                 required
                 placeholder="Contoh: HIMA IF / BEM"
               />
@@ -598,6 +724,7 @@ function NewLoan({
               <input
                 id="penanggung-jawab-input"
                 name="penanggungJawab"
+                maxLength={120}
                 required
                 placeholder="Nama penanggung jawab"
               />
@@ -609,6 +736,7 @@ function NewLoan({
                 id="kontak-peminjam-input"
                 name="kontakPeminjam"
                 type="tel"
+                maxLength={20}
                 required
                 placeholder="08xxxxxxxxxx"
               />
@@ -836,7 +964,7 @@ function NewLoan({
                           type="file"
                           disabled={isUploaded}
                           accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-                          onChange={(event) => changeFile(kind, event.target.files?.[0])}
+                          onChange={(event) => void changeFile(kind, event.target.files?.[0], event.target)}
                           className="st-hidden-file-input"
                         />
                       </label>
@@ -897,9 +1025,15 @@ function NewLoan({
           <button
             type="submit"
             className="st-button st-submit"
-            disabled={busy || (!rooms.data.length && !labs.data.length) || !items.data.length}
+            disabled={busy || cooldownSeconds > 0 || (!rooms.data.length && !labs.data.length) || !items.data.length}
           >
-            {busy ? 'Mengirim pengajuan…' : requestId ? 'Lanjutkan pengiriman draft' : 'Kirim pengajuan'}
+            {cooldownSeconds > 0
+              ? `Tunggu ${cooldownSeconds} detik…`
+              : busy
+                ? 'Mengirim pengajuan…'
+                : requestId
+                  ? 'Lanjutkan pengiriman draft'
+                  : 'Kirim pengajuan'}
           </button>
         </div>
       </form>
@@ -908,42 +1042,269 @@ function NewLoan({
 }
 
 
+const PAGE_TITLES: Record<Page, string> = {
+  dashboard: 'Dashboard',
+  notifications: 'Notifikasi',
+  'tu-accounts': 'Akun TU',
+  'daily-findings': 'Temuan harian',
+  master: 'Data master',
+  availability: 'Ketersediaan',
+  booking: 'Ajukan peminjaman',
+  history: 'Riwayat peminjaman',
+  'edit-loan': 'Ubah pengajuan',
+  'approval-letter': 'Surat persetujuan',
+  approvals: 'Verifikasi & konfirmasi',
+  handover: 'Serah terima',
+  return: 'Pengembalian',
+}
+
 export default function SprintTwo({ user, onLogout }: { user: User; onLogout: () => void }) {
   const canBorrow = user.role === 'MAHASISWA'
   const canReview = isStaffReviewerRole(user.role)
-  const [page, setPage] = useState<Page>(() => (canReview ? 'approvals' : 'master'))
-  const [unreadNotifications, setUnreadNotifications] = useState(0)
+  const canManageHandover = canAccessHandover(user.role)
+  const canManageReturn = canAccessReturnPage(user.role)
+  const canManageTu = canManageTuAccounts(user.role)
+  const canViewFindings = canAccessDailyFindings(user.role)
+  const canSeeDashboard = canViewDashboard(user.role)
+  const fallbackPage: Page = canSeeDashboard ? 'dashboard' : 'master'
+  const notifUserKey = useMemo(
+    () => getNotificationUserKey(user.namaLengkap, user.role),
+    [user.namaLengkap, user.role],
+  )
+  const [page, setPage] = useState<Page>(() => fallbackPage)
+  const [studentUnreadNotifications, setStudentUnreadNotifications] = useState(0)
+  const [notificationStore, setNotificationStore] = useState<NotificationStore>(() =>
+    loadNotificationStore(notifUserKey),
+  )
+  const [notifLoading, setNotifLoading] = useState(false)
+  const [notifError, setNotifError] = useState('')
+  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null)
+  const [activeToasts, setActiveToasts] = useState<NotificationItem[]>([])
+  const notifStoreRef = useRef<NotificationStore>(notificationStore)
+  const notifAbortRef = useRef<AbortController | null>(null)
+  const toastTimersRef = useRef<Map<string, number>>(new Map())
+
   const [preselectedRoomId, setPreselectedRoomId] = useState<string>('')
-  const visiblePage: Page =
-    (page === 'booking' || page === 'history') && !canBorrow
-      ? canReview ? 'approvals' : 'master'
-      : page === 'approvals' && !canReview
-        ? 'master'
-        : page
+  const [editingLoan, setEditingLoan] = useState<StudentLoanRequest | null>(null)
+  const [letterTarget, setLetterTarget] = useState<{
+    loan: StudentLoanRequest
+    resourceLabel: string
+  } | null>(null)
 
   useEffect(() => {
-    if (!canBorrow) return
-    const controller = new AbortController()
-    const storageKey = getStudentStorageKey(user.namaLengkap)
-    void Promise.resolve()
-      .then(() => {
-        if (controller.signal.aborted) return undefined
-        return apiRequest<StudentLoanRequest[]>('/loan-requests/mine', { signal: controller.signal })
+    notifStoreRef.current = notificationStore
+  }, [notificationStore])
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id)
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+      toastTimersRef.current.delete(id)
+    }
+    setActiveToasts((current) => current.filter((item) => item.id !== id))
+  }, [])
+
+  const enqueueToasts = useCallback(
+    (events: NotificationItem[]) => {
+      if (events.length === 0) return
+      const toShow = events.slice(0, 3)
+      setActiveToasts((current) => {
+        const ids = new Set(current.map((entry) => entry.id))
+        const fresh = toShow.filter((entry) => !ids.has(entry.id))
+        return [...fresh, ...current].slice(0, 4)
       })
-      .then((loans) => {
-        if (!loans || controller.signal.aborted) return
-        const readKeys = readStoredNotificationKeys(storageKey)
-        const emptyLookup = { rooms: new Map(), labs: new Map() }
-        const unread = buildStudentNotifications(loans, readKeys, emptyLookup).filter(
-          (entry) => entry.unread,
-        ).length
-        setUnreadNotifications(unread)
-      })
-      .catch(() => {
-        // Kegagalan fetch badge latar belakang tidak menghalangi navigasi.
-      })
-    return () => controller.abort()
-  }, [canBorrow, user.namaLengkap])
+      for (const item of toShow) {
+        if (toastTimersRef.current.has(item.id)) continue
+        const timer = window.setTimeout(() => {
+          dismissToast(item.id)
+        }, 6000)
+        toastTimersRef.current.set(item.id, timer)
+      }
+    },
+    [dismissToast],
+  )
+
+  useEffect(() => {
+    const timers = toastTimersRef.current
+    return () => {
+      notifAbortRef.current?.abort()
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer)
+      }
+      timers.clear()
+    }
+  }, [])
+
+  const refreshNotifications = useCallback(
+    async (silent = false) => {
+      notifAbortRef.current?.abort()
+      const controller = new AbortController()
+      notifAbortRef.current = controller
+      if (!silent) {
+        setNotifLoading(true)
+        setNotifError('')
+      }
+      try {
+        const endpoint = getNotificationListEndpoint(user.role)
+        const [loans, rooms, labs] = await Promise.all([
+          apiRequest<NotificationSourceLoan[]>(endpoint, { signal: controller.signal }),
+          apiRequest<Room[]>('/rooms', { signal: controller.signal }).catch(() => [] as Room[]),
+          apiRequest<Lab[]>('/labs', { signal: controller.signal }).catch(() => [] as Lab[]),
+        ])
+        if (controller.signal.aborted) return
+        const lookup: NotificationResourceLookup = {
+          rooms: new Map(rooms.map((room) => [room.id, { kode: room.kode, lantai: room.lantai }])),
+          labs: new Map(labs.map((lab) => [lab.id, { nama: lab.nama, kode: lab.kode }])),
+        }
+        const currentStore = notifStoreRef.current
+        const nowIso = new Date().toISOString()
+        const { nextSnapshot, newEvents, mergedItems } = detectNotificationChanges({
+          loans,
+          role: user.role,
+          lookup,
+          previousSnapshot: currentStore.snapshot,
+          initialized: currentStore.initialized,
+          existingItems: currentStore.items,
+          nowIso,
+        })
+        const nextStore: NotificationStore = {
+          items: mergedItems,
+          snapshot: nextSnapshot,
+          initialized: true,
+        }
+        notifStoreRef.current = nextStore
+        setNotificationStore(nextStore)
+        saveNotificationStore(notifUserKey, nextStore)
+        setLastCheckedAt(nowIso)
+        setNotifError('')
+
+        const triggerEvents = newEvents.filter(
+          (entry) => entry.triggerType === 'STATUS_CHANGED' || entry.triggerType === 'NEW_REQUEST',
+        )
+        if (triggerEvents.length > 0) {
+          enqueueToasts(triggerEvents)
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return
+        if (!silent) {
+          setNotifError(errorMessage(error))
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setNotifLoading(false)
+        }
+      }
+    },
+    [enqueueToasts, notifUserKey, user.role],
+  )
+
+  useEffect(() => {
+    void Promise.resolve().then(() => refreshNotifications(false))
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshNotifications(true)
+      }
+    }, NOTIFICATION_POLL_INTERVAL_MS)
+    return () => {
+      window.clearInterval(interval)
+      notifAbortRef.current?.abort()
+    }
+  }, [refreshNotifications])
+
+  const handleManualStatusTransition = useCallback(
+    (payload: ManualStatusTransitionPayload) => {
+      const event = createManualStatusNotification(payload)
+      const currentStore = notifStoreRef.current
+      const nextStore: NotificationStore = {
+        items: [event, ...currentStore.items],
+        snapshot: {
+          ...currentStore.snapshot,
+          [payload.loanId]: {
+            status: payload.toStatus,
+            rejectionReason: payload.reason?.trim() || null,
+          },
+        },
+        initialized: true,
+      }
+      notifStoreRef.current = nextStore
+      setNotificationStore(nextStore)
+      saveNotificationStore(notifUserKey, nextStore)
+      enqueueToasts([event])
+    },
+    [enqueueToasts, notifUserKey],
+  )
+
+  const handleMarkNotificationRead = useCallback(
+    (id: string) => {
+      const currentStore = notifStoreRef.current
+      const nextItems = currentStore.items.map((item) =>
+        item.id === id ? { ...item, read: true } : item,
+      )
+      const nextStore: NotificationStore = { ...currentStore, items: nextItems }
+      notifStoreRef.current = nextStore
+      setNotificationStore(nextStore)
+      saveNotificationStore(notifUserKey, nextStore)
+    },
+    [notifUserKey],
+  )
+
+  const handleToggleNotificationRead = useCallback(
+    (id: string) => {
+      const currentStore = notifStoreRef.current
+      const nextItems = currentStore.items.map((item) =>
+        item.id === id ? { ...item, read: !item.read } : item,
+      )
+      const nextStore: NotificationStore = { ...currentStore, items: nextItems }
+      notifStoreRef.current = nextStore
+      setNotificationStore(nextStore)
+      saveNotificationStore(notifUserKey, nextStore)
+    },
+    [notifUserKey],
+  )
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    const currentStore = notifStoreRef.current
+    const nextItems = currentStore.items.map((item) => ({ ...item, read: true }))
+    const nextStore: NotificationStore = { ...currentStore, items: nextItems }
+    notifStoreRef.current = nextStore
+    setNotificationStore(nextStore)
+    saveNotificationStore(notifUserKey, nextStore)
+  }, [notifUserKey])
+
+  const handleClearReadNotifications = useCallback(() => {
+    const currentStore = notifStoreRef.current
+    const nextItems = currentStore.items.filter((item) => !item.read)
+    const nextStore: NotificationStore = { ...currentStore, items: nextItems }
+    notifStoreRef.current = nextStore
+    setNotificationStore(nextStore)
+    saveNotificationStore(notifUserKey, nextStore)
+  }, [notifUserKey])
+
+  const unreadCount = useMemo(
+    () => notificationStore.items.filter((item) => !item.read).length,
+    [notificationStore.items],
+  )
+
+  const visiblePage: Page =
+    page === 'dashboard' && !canSeeDashboard
+      ? 'master'
+      : (page === 'booking' || page === 'history' || page === 'edit-loan' || page === 'approval-letter') && !canBorrow
+        ? fallbackPage
+        : page === 'edit-loan' && !editingLoan
+          ? 'history'
+          : page === 'approval-letter' && !letterTarget
+            ? 'history'
+            : page === 'approvals' && !canReview
+              ? fallbackPage
+              : page === 'handover' && !canManageHandover
+                ? fallbackPage
+                : page === 'return' && !canManageReturn
+                  ? fallbackPage
+                  : page === 'tu-accounts' && !canManageTu
+                    ? fallbackPage
+                    : page === 'daily-findings' && !canViewFindings
+                      ? fallbackPage
+                      : page
 
   return (
     <main className="st-layout">
@@ -956,12 +1317,66 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
           </div>
         </div>
         <nav className="st-nav" aria-label="Navigasi utama">
+          {canSeeDashboard && (
+            <button
+              className={visiblePage === 'dashboard' ? 'is-active' : ''}
+              onClick={() => setPage('dashboard')}
+            >
+              Dashboard
+            </button>
+          )}
+          <button
+            className={`st-nav-with-badge${visiblePage === 'notifications' ? ' is-active' : ''}`}
+            onClick={() => setPage('notifications')}
+          >
+            <span>Notifikasi</span>
+            {unreadCount > 0 && (
+              <span
+                className="st-nav-badge"
+                aria-label={`${unreadCount} notifikasi belum dibaca`}
+              >
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
+          </button>
           {canReview && (
             <button
               className={visiblePage === 'approvals' ? 'is-active' : ''}
               onClick={() => setPage('approvals')}
             >
               {getApprovalNavLabel(user.role)}
+            </button>
+          )}
+          {canManageHandover && (
+            <button
+              className={visiblePage === 'handover' ? 'is-active' : ''}
+              onClick={() => setPage('handover')}
+            >
+              Serah terima
+            </button>
+          )}
+          {canManageReturn && (
+            <button
+              className={visiblePage === 'return' ? 'is-active' : ''}
+              onClick={() => setPage('return')}
+            >
+              Pengembalian
+            </button>
+          )}
+          {canManageTu && (
+            <button
+              className={visiblePage === 'tu-accounts' ? 'is-active' : ''}
+              onClick={() => setPage('tu-accounts')}
+            >
+              Akun TU
+            </button>
+          )}
+          {canViewFindings && (
+            <button
+              className={visiblePage === 'daily-findings' ? 'is-active' : ''}
+              onClick={() => setPage('daily-findings')}
+            >
+              Temuan harian
             </button>
           )}
           <button
@@ -986,16 +1401,16 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
           )}
           {canBorrow && (
             <button
-              className={`st-nav-with-badge${visiblePage === 'history' ? ' is-active' : ''}`}
+              className={`st-nav-with-badge${visiblePage === 'history' || visiblePage === 'edit-loan' || visiblePage === 'approval-letter' ? ' is-active' : ''}`}
               onClick={() => setPage('history')}
             >
               <span>Riwayat peminjaman</span>
-              {unreadNotifications > 0 && (
+              {studentUnreadNotifications > 0 && (
                 <span
                   className="st-nav-badge"
-                  aria-label={`${unreadNotifications} notifikasi belum dibaca`}
+                  aria-label={`${studentUnreadNotifications} pembaruan riwayat belum dibaca`}
                 >
-                  {unreadNotifications}
+                  {studentUnreadNotifications}
                 </span>
               )}
             </button>
@@ -1008,32 +1423,112 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
         </div>
       </aside>
       <div className="st-content">
-        {visiblePage === 'approvals' ? (
-          <LoanApprovalPanel user={user} />
-        ) : visiblePage === 'history' ? (
-          <StudentLoanHistory
-            user={user}
-            onNewLoan={() => setPage('booking')}
-            onUnreadCountChange={setUnreadNotifications}
+        <header className="st-topbar" aria-label="Bilah informasi dan notifikasi">
+          <div className="st-topbar-meta">
+            <span className="st-topbar-page">{PAGE_TITLES[visiblePage]}</span>
+            <span className="st-topbar-sync">
+              {notifLoading
+                ? 'Memeriksa pembaruan…'
+                : unreadCount > 0
+                  ? `${unreadCount} notifikasi belum dibaca`
+                  : 'Semua notifikasi dibaca'}
+            </span>
+          </div>
+          <NotificationBell
+            role={user.role}
+            items={notificationStore.items}
+            unreadCount={unreadCount}
+            loading={notifLoading}
+            error={notifError}
+            onRefresh={() => void refreshNotifications(false)}
+            onMarkRead={handleMarkNotificationRead}
+            onMarkAllRead={handleMarkAllNotificationsRead}
+            onOpenCenter={() => setPage('notifications')}
+            onNavigateTarget={(target) => setPage(target)}
           />
-        ) : visiblePage === 'master' ? (
-          <MasterData />
-        ) : visiblePage === 'availability' ? (
-          <Availability
-            onProceedToBooking={canBorrow ? (roomId) => {
-              setPreselectedRoomId(roomId)
-              setPage('booking')
-            } : undefined}
-          />
-        ) : (
-          <NewLoan
-            key={preselectedRoomId || 'new-loan'}
-            user={user}
-            defaultRoomId={preselectedRoomId}
-            onViewHistory={() => setPage('history')}
-          />
-        )}
+        </header>
+
+        <Suspense fallback={<div className="st-empty" role="status">Memuat halaman…</div>}>
+          {visiblePage === 'dashboard' ? (
+            <DashboardPanel user={user} onNavigate={(next) => setPage(next)} />
+          ) : visiblePage === 'notifications' ? (
+            <NotificationCenter
+              role={user.role}
+              items={notificationStore.items}
+              loading={notifLoading}
+              error={notifError}
+              lastCheckedAt={lastCheckedAt}
+              onRefresh={() => void refreshNotifications(false)}
+              onToggleRead={handleToggleNotificationRead}
+              onMarkAllRead={handleMarkAllNotificationsRead}
+              onClearRead={handleClearReadNotifications}
+              onNavigateTarget={(target) => setPage(target)}
+            />
+          ) : visiblePage === 'approvals' ? (
+            <LoanApprovalPanel user={user} onStatusTransition={handleManualStatusTransition} />
+          ) : visiblePage === 'handover' ? (
+            <HandoverPanel user={user} onStatusTransition={handleManualStatusTransition} />
+          ) : visiblePage === 'return' ? (
+            <ReturnPanel user={user} onStatusTransition={handleManualStatusTransition} />
+          ) : visiblePage === 'tu-accounts' ? (
+            <TuAccountsPanel />
+          ) : visiblePage === 'daily-findings' ? (
+            <DailyFindingsPanel user={user} />
+          ) : visiblePage === 'history' ? (
+            <StudentLoanHistory
+              user={user}
+              onNewLoan={() => setPage('booking')}
+              onEditLoan={(loan) => {
+                setEditingLoan(loan)
+                setPage('edit-loan')
+              }}
+              onOpenLetter={(loan, resourceLabel) => {
+                setLetterTarget({ loan, resourceLabel })
+                setPage('approval-letter')
+              }}
+              onUnreadCountChange={setStudentUnreadNotifications}
+            />
+          ) : visiblePage === 'edit-loan' && editingLoan ? (
+            <StudentEditLoanPage
+              key={editingLoan.id}
+              loan={editingLoan}
+              onBack={() => setPage('history')}
+              onNewLoan={() => setPage('booking')}
+              onUpdated={(updated) => setEditingLoan(updated)}
+            />
+          ) : visiblePage === 'approval-letter' && letterTarget ? (
+            <StudentApprovalLetterPage
+              key={letterTarget.loan.id}
+              user={user}
+              loan={letterTarget.loan}
+              resourceLabel={letterTarget.resourceLabel}
+              onBack={() => setPage('history')}
+            />
+          ) : visiblePage === 'master' ? (
+            <MasterData user={user} />
+          ) : visiblePage === 'availability' ? (
+            <Availability
+              onProceedToBooking={canBorrow ? (roomId) => {
+                setPreselectedRoomId(roomId)
+                setPage('booking')
+              } : undefined}
+            />
+          ) : (
+            <NewLoan
+              key={preselectedRoomId || 'new-loan'}
+              user={user}
+              defaultRoomId={preselectedRoomId}
+              onViewHistory={() => setPage('history')}
+              onStatusTransition={handleManualStatusTransition}
+            />
+          )}
+        </Suspense>
       </div>
+      <NotificationToast
+        toasts={activeToasts}
+        onDismiss={dismissToast}
+        onOpenCenter={() => setPage('notifications')}
+      />
     </main>
   )
 }

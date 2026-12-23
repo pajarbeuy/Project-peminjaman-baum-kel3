@@ -9,9 +9,12 @@ import {
 import {
   buildStudentNotifications,
   filterStudentLoans,
+  getLoanLockMessage,
   getNotificationKey,
   getStudentStageGuidance,
   getStudentStorageKey,
+  isApprovalLetterAvailable,
+  isLoanEditableByStudent,
   readStoredNotificationKeys,
   resolveStudentResourceLabel,
   saveStoredNotificationKeys,
@@ -51,10 +54,14 @@ function getErrorText(error: unknown): string {
 export default function StudentLoanHistory({
   user,
   onNewLoan,
+  onEditLoan,
+  onOpenLetter,
   onUnreadCountChange,
 }: {
   user: StudentUser
   onNewLoan: () => void
+  onEditLoan?: (loan: StudentLoanRequest) => void
+  onOpenLetter?: (loan: StudentLoanRequest, resourceLabel: string) => void
   onUnreadCountChange?: (count: number) => void
 }) {
   const storageKey = useMemo(() => getStudentStorageKey(user.namaLengkap), [user.namaLengkap])
@@ -521,13 +528,44 @@ export default function StudentLoanHistory({
                       </div>
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        className="st-button st-button-secondary"
-                        onClick={() => openLoanDetail(loan)}
-                      >
-                        Lihat detail
-                      </button>
+                      <div className="st-row-actions">
+                        <button
+                          type="button"
+                          className="st-button st-button-secondary"
+                          onClick={() => openLoanDetail(loan)}
+                        >
+                          Lihat detail
+                        </button>
+                        {onOpenLetter && isApprovalLetterAvailable(loan.status) && (
+                          <button
+                            type="button"
+                            className="st-button"
+                            onClick={() => onOpenLetter(loan, resourceLabel)}
+                          >
+                            Unduh surat
+                          </button>
+                        )}
+                        {onEditLoan && (
+                          isLoanEditableByStudent(loan.status) ? (
+                            <button
+                              type="button"
+                              className="st-button"
+                              onClick={() => onEditLoan(loan)}
+                            >
+                              Ubah
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="st-button st-button-secondary"
+                              title="Pengajuan terkunci setelah verifikasi"
+                              onClick={() => onEditLoan(loan)}
+                            >
+                              🔒 Terkunci
+                            </button>
+                          )
+                        )}
+                      </div>
                     </td>
                   </tr>
                 )
@@ -653,10 +691,66 @@ export default function StudentLoanHistory({
               </dl>
             </div>
 
+            {!isLoanEditableByStudent(selectedLoan.status) && (
+              <div className="st-lock-banner" role="status">
+                <div className="st-lock-banner-copy">
+                  <strong>🔒 Pengajuan terkunci setelah verifikasi</strong>
+                  <p>{getLoanLockMessage(selectedLoan.status)}</p>
+                </div>
+                <div className="st-row-actions">
+                  <button
+                    type="button"
+                    className="st-button"
+                    onClick={() => {
+                      setSelectedLoan(null)
+                      onNewLoan()
+                    }}
+                  >
+                    Buat pengajuan baru
+                  </button>
+                </div>
+              </div>
+            )}
+
             <p className="st-note">
-              Rincian daftar barang, berkas yang diunggah, riwayat aktor per tahap, serta unduhan
-              surat persetujuan PDF belum tersedia pada endpoint <code>GET /loan-requests/mine</code>.
+              Rincian daftar barang, berkas yang diunggah, dan riwayat aktor per tahap belum
+              disertakan pada endpoint <code>GET /loan-requests/mine</code>. Untuk pengajuan
+              berstatus <strong>DISETUJUI</strong> atau setelahnya, surat persetujuan PDF dapat
+              diunduh melalui tombol di bawah (<code>GET /loan-requests/&#123;id&#125;/surat-pdf</code>).
             </p>
+
+            {((isLoanEditableByStudent(selectedLoan.status) && onEditLoan) ||
+              (isApprovalLetterAvailable(selectedLoan.status) && onOpenLetter)) && (
+              <div className="st-modal-footer-actions">
+                {isApprovalLetterAvailable(selectedLoan.status) && onOpenLetter && (
+                  <button
+                    type="button"
+                    className="st-button"
+                    onClick={() => {
+                      const target = selectedLoan
+                      const label = resolveStudentResourceLabel(target, resourceLookup)
+                      setSelectedLoan(null)
+                      onOpenLetter(target, label)
+                    }}
+                  >
+                    Unduh surat persetujuan
+                  </button>
+                )}
+                {isLoanEditableByStudent(selectedLoan.status) && onEditLoan && (
+                  <button
+                    type="button"
+                    className="st-button"
+                    onClick={() => {
+                      const target = selectedLoan
+                      setSelectedLoan(null)
+                      onEditLoan(target)
+                    }}
+                  >
+                    Ubah pengajuan
+                  </button>
+                )}
+              </div>
+            )}
           </section>
         </div>
       )}

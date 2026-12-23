@@ -17,16 +17,20 @@ const transpiled = ts.transpileModule(tsSource, {
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(transpiled, 'utf8').toString('base64')}`
 
 const {
+  MAX_REJECTION_REASON_LENGTH,
   STATUS_META,
   filterLoanRequests,
   getApprovalNavLabel,
   getAvailableActions,
   getDocumentDownloadEndpoint,
+  getRejectAction,
+  getRejectReasonPresets,
   getReviewDetailEndpoint,
   getReviewListEndpoint,
   getTuChecklistIssues,
   isActionableForRole,
   isStaffReviewerRole,
+  validateRejectionReason,
 } = await import(moduleUrl)
 
 function makeRequest(overrides = {}) {
@@ -225,4 +229,38 @@ test('every status exposes both readable text and non-color icon indicator', () 
     assert.ok(meta.shortLabel.trim().length > 0, `shortLabel missing for ${status}`)
     assert.ok(meta.icon.trim().length > 0, `icon missing for ${status}`)
   }
+})
+
+test('getRejectAction returns reject action only for authorized roles and statuses', () => {
+  assert.equal(getRejectAction('TU', makeRequest({ status: 'DIAJUKAN' }))?.key, 'reject')
+  assert.equal(getRejectAction('TU', makeRequest({ status: 'DIVERIFIKASI_TU' })), null)
+
+  assert.equal(getRejectAction('BAUM_STAFF', makeRequest({ status: 'DIVERIFIKASI_TU' }))?.key, 'reject')
+  assert.equal(getRejectAction('BAUM_STAFF', makeRequest({ status: 'DIPROSES_BAUM' }))?.key, 'reject')
+  assert.equal(getRejectAction('BAUM_STAFF', makeRequest({ status: 'DISETUJUI' })), null)
+  assert.equal(getRejectAction('BAUM_STAFF', makeRequest({ status: 'DIKELUARKAN' })), null)
+  assert.equal(getRejectAction('BAUM_STAFF', makeRequest({ status: 'SELESAI' })), null)
+  assert.equal(getRejectAction('BAUM_STAFF', makeRequest({ status: 'DITOLAK' })), null)
+
+  assert.equal(getRejectAction('KABAG_UMUM', makeRequest({ status: 'DIPROSES_BAUM' }))?.key, 'reject')
+  assert.equal(getRejectAction('KABAG_UMUM', makeRequest({ status: 'DIVERIFIKASI_TU' })), null)
+
+  assert.equal(getRejectAction('KABIRO', makeRequest({ status: 'DIPROSES_BAUM' })), null)
+  assert.equal(getRejectAction('MAHASISWA', makeRequest({ status: 'DIAJUKAN' })), null)
+})
+
+test('validateRejectionReason enforces required text and max length', () => {
+  assert.match(validateRejectionReason(''), /wajib/i)
+  assert.match(validateRejectionReason('   \n\t  '), /wajib/i)
+  assert.match(validateRejectionReason('a'.repeat(MAX_REJECTION_REASON_LENGTH + 1)), /maksimal/i)
+  assert.equal(validateRejectionReason('a'.repeat(MAX_REJECTION_REASON_LENGTH)), null)
+  assert.equal(validateRejectionReason('Berkas surat izin belum ditandatangani.'), null)
+})
+
+test('getRejectReasonPresets provides role-appropriate presets', () => {
+  assert.ok(getRejectReasonPresets('TU').length > 0)
+  assert.ok(getRejectReasonPresets('BAUM_STAFF').length > 0)
+  assert.ok(getRejectReasonPresets('KABAG_UMUM').length > 0)
+  assert.deepEqual(getRejectReasonPresets('KABIRO'), [])
+  assert.deepEqual(getRejectReasonPresets('MAHASISWA'), [])
 })

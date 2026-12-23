@@ -33,7 +33,8 @@ Implement reliable, secure, maintainable backend functionality that conforms to 
 - Use parameterized queries or the framework ORM; avoid unsafe string-built SQL.
 - Validate and normalize input; do not trust client-side validation.
 - Return consistent response and error formats.
-- Avoid leaking stack traces, secrets, or internal data to clients.
+- Avoid leaking stack traces, secrets, or intern
+al data to clients.
 - Add indexes and constraints based on query patterns and integrity requirements, not guesswork.
 - Make migrations reversible where practical and call out irreversible or destructive migrations.
 - Preserve backward compatibility unless a breaking change is approved.

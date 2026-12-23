@@ -12,7 +12,16 @@ export class FacultiesController {
   @Public()
   @Get()
   @ApiOperation({ summary: 'Daftar fakultas untuk pilihan registrasi' })
-  @ApiResponse({ status: 200, description: 'Daftar fakultas.', type: [Faculty] })
+  @ApiResponse({
+    status: 200,
+    description: 'Daftar fakultas.',
+    type: [Faculty],
+    schema: {
+      example: [
+        { id: 'a1000000-0000-4000-8000-000000000001', nama: 'Fakultas Fiksi' },
+      ],
+    },
+  })
   findAll(): Promise<Faculty[]> {
     return this.facultiesService.findAll();
   }

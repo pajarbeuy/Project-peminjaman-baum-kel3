@@ -11,8 +11,10 @@ import { StockMovement } from '../stock/entities/stock-movement.entity';
 import { User } from '../users/entities/user.entity';
 import { Faculty } from '../faculties/entities/faculty.entity';
 import { Program } from '../programs/entities/program.entity';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { LoanRequestsController } from './loan-requests.controller';
 import { LoanRequestsService } from './loan-requests.service';
+import { ApprovalLetterPdfService } from './approval-letter-pdf.service';
 
 @Module({
   imports: [
@@ -29,8 +31,9 @@ import { LoanRequestsService } from './loan-requests.service';
       Faculty,
       Program,
     ]),
+    NotificationsModule,
   ],
   controllers: [LoanRequestsController],
-  providers: [LoanRequestsService],
+  providers: [LoanRequestsService, ApprovalLetterPdfService],
 })
 export class LoanRequestsModule {}

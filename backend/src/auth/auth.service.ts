@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   ConflictException,
   Injectable,
@@ -5,7 +6,9 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
+import { createHash } from 'node:crypto';
 import * as bcrypt from 'bcryptjs';
+import { isSessionIdleExpired } from './utils/session-idle.util';
 import { UsersService } from '../users/users.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -121,8 +124,15 @@ export class AuthService {
       throw genericError;
     }
 
+    if (isSessionIdleExpired(user.lastActivityAt)) {
+      await this.usersService.updateRefreshToken(user.id, null);
+      throw new UnauthorizedException(
+        'Sesi berakhir karena tidak ada aktivitas selama 10 menit. Silakan login kembali.',
+      );
+    }
+
     const isRefreshTokenValid = await bcrypt.compare(
-      refreshTokenFromRequest,
+      this.digestRefreshToken(refreshTokenFromRequest),
       user.hashedRefreshToken,
     );
     if (!isRefreshTokenValid) {
@@ -156,7 +166,8 @@ export class AuthService {
     const [accessToken, refreshToken] = await Promise.all([
       this.jwtService.signAsync(payload, {
         secret: this.configService.getOrThrow<string>('JWT_SECRET'),
-        expiresIn: '10m', // Sesuai keputusan OI-4
+        // Sliding idle timeout 10 menit dikelola di JwtStrategy & AuthService via lastActivityAt
+        expiresIn: '7d',
       }),
       this.jwtService.signAsync(payload, {
         secret: this.configService.getOrThrow<string>('JWT_REFRESH_SECRET'),
@@ -164,9 +175,9 @@ export class AuthService {
       }),
     ]);
 
-    // Simpan hash refresh token di DB (plaintext TIDAK disimpan)
+    // Pre-hash SHA-256 (64 char) agar tidak terpotong batas 72 byte bcrypt
     const hashedRefreshToken = await bcrypt.hash(
-      refreshToken,
+      this.digestRefreshToken(refreshToken),
       BCRYPT_SALT_ROUNDS,
     );
     await this.usersService.updateRefreshToken(userId, hashedRefreshToken);
@@ -188,5 +199,9 @@ export class AuthService {
         createdAt: user.createdAt,
       },
     };
+  }
+
+  private digestRefreshToken(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
   }
 }

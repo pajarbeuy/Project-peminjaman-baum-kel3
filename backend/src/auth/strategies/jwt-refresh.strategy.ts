@@ -30,7 +30,7 @@ export class JwtRefreshStrategy extends PassportStrategy(
   ): JwtPayload & { refreshToken: string } {
     // Ambil plaintext token dari header untuk dibandingkan dengan hash di DB
     const authHeader = req.get('Authorization') ?? '';
-    const refreshToken = authHeader.replace('Bearer ', '').trim();
+    const refreshToken = authHeader.replace(/^Bearer\s+/i, '').trim();
     return { ...payload, refreshToken };
   }
 }

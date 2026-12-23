@@ -350,6 +350,39 @@ export function getAvailableActions(role: string, request: LoanRequestReport): L
   return []
 }
 
+export const MAX_REJECTION_REASON_LENGTH = 1000
+
+const TU_REJECT_REASON_PRESETS: readonly string[] = [
+  'Berkas wajib belum lengkap atau belum sesuai.',
+  'Dokumen pendukung tidak terbaca dengan jelas.',
+  'Data identitas peminjam tidak sesuai dengan data fakultas.',
+]
+
+const BAUM_REJECT_REASON_PRESETS: readonly string[] = [
+  'Jadwal ruang atau laboratorium bentrok dengan agenda lain.',
+  'Stok barang inventaris tidak mencukupi pada tanggal yang diajukan.',
+  'Keperluan atau rincian peminjaman belum memenuhi ketentuan operasional.',
+]
+
+export function getRejectAction(role: string, request: LoanRequestReport): LoanActionDefinition | null {
+  return getAvailableActions(role, request).find((action) => action.key === 'reject') ?? null
+}
+
+export function validateRejectionReason(reason: string): string | null {
+  const trimmed = reason.trim()
+  if (!trimmed) return 'Alasan penolakan wajib diisi sebelum mengonfirmasi.'
+  if (trimmed.length > MAX_REJECTION_REASON_LENGTH) {
+    return `Alasan penolakan maksimal ${MAX_REJECTION_REASON_LENGTH} karakter.`
+  }
+  return null
+}
+
+export function getRejectReasonPresets(role: string): readonly string[] {
+  if (role === 'TU') return TU_REJECT_REASON_PRESETS
+  if (role === 'BAUM_STAFF' || role === 'KABAG_UMUM') return BAUM_REJECT_REASON_PRESETS
+  return []
+}
+
 export function isActionableForRole(role: string, request: LoanRequestReport): boolean {
   return getAvailableActions(role, request).length > 0
 }

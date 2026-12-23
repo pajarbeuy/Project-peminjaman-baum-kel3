@@ -1,0 +1,119 @@
+import {
+  CanActivate,
+  ExecutionContext,
+  INestApplication,
+  UnauthorizedException,
+  ValidationPipe,
+} from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import { App } from 'supertest/types';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Role } from '../common/enums/role.enum';
+import { LoanRequestsController } from './loan-requests.controller';
+import { LoanRequestsService } from './loan-requests.service';
+
+class TestJwtAuthGuard implements CanActivate {
+  canActivate(context: ExecutionContext): boolean {
+    const req = context.switchToHttp().getRequest<{
+      headers: Record<string, string | undefined>;
+      user?: {
+        sub: string;
+        email: string;
+        role: Role;
+        fakultasId: string | null;
+        programId: string | null;
+      };
+    }>();
+    const roleHeader = req.headers['x-test-role'];
+    if (!roleHeader) {
+      throw new UnauthorizedException('Belum terautentikasi.');
+    }
+    req.user = {
+      sub: 'actor-1',
+      email: 'tester@ukri.ac.id',
+      role: roleHeader as Role,
+      fakultasId: null,
+      programId: null,
+    };
+    return true;
+  }
+}
+
+describe('LoanRequestsController QA-2026-01 (HTTP contract)', () => {
+  let app: INestApplication<App>;
+  let service: { transition: jest.Mock };
+
+  beforeAll(async () => {
+    service = {
+      transition: jest.fn(),
+    };
+
+    const moduleRef = await Test.createTestingModule({
+      controllers: [LoanRequestsController],
+      providers: [
+        { provide: LoanRequestsService, useValue: service },
+        RolesGuard,
+      ],
+    })
+      .overrideGuard(JwtAuthGuard)
+      .useClass(TestJwtAuthGuard)
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    app.setGlobalPrefix('api/v1');
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
+    );
+    app.useGlobalGuards(new TestJwtAuthGuard());
+    await app.init();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('POST /api/v1/loan-requests/:id/approve menolak BAUM_STAFF, TU, KABIRO, dan MAHASISWA dengan 403', async () => {
+    for (const role of [
+      Role.BAUM_STAFF,
+      Role.TU,
+      Role.KABIRO,
+      Role.MAHASISWA,
+    ]) {
+      await request(app.getHttpServer())
+        .post('/api/v1/loan-requests/req-1/approve')
+        .set('x-test-role', role)
+        .expect(403);
+    }
+    expect(service.transition).not.toHaveBeenCalled();
+  });
+
+  it('POST /api/v1/loan-requests/:id/approve hanya mengizinkan KABAG_UMUM', async () => {
+    service.transition.mockResolvedValue({
+      id: 'req-1',
+      status: 'DISETUJUI',
+    });
+
+    const res = await request(app.getHttpServer())
+      .post('/api/v1/loan-requests/req-1/approve')
+      .set('x-test-role', Role.KABAG_UMUM)
+      .expect(201);
+
+    expect(service.transition).toHaveBeenCalledWith(
+      'req-1',
+      'actor-1',
+      Role.KABAG_UMUM,
+      'approve',
+    );
+    expect(res.body).toEqual({ id: 'req-1', status: 'DISETUJUI' });
+  });
+});

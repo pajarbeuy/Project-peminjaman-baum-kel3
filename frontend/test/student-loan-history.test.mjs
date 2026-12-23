@@ -31,11 +31,19 @@ const historyJs = ts
 
 const { STATUS_META } = await import(loanApprovalUrl)
 const {
+  buildApprovalLetterFilename,
+  buildLetterReferenceNumber,
   buildStudentNotifications,
+  createEditDraftFromLoan,
   filterStudentLoans,
+  getApprovalLetterEndpoint,
+  getLoanLockMessage,
   getNotificationKey,
   getStudentStageGuidance,
+  isApprovalLetterAvailable,
+  isLoanEditableByStudent,
   resolveStudentResourceLabel,
+  validateLoanEditDraft,
 } = await import(toDataUrl(historyJs))
 
 const lookup = {
@@ -166,4 +174,67 @@ test('getStudentStageGuidance provides non-empty explanation for every status', 
     const text = getStudentStageGuidance(status)
     assert.ok(text.trim().length > 10, `guidance missing for ${status}`)
   }
+})
+
+test('isLoanEditableByStudent locks requests after TU verification', () => {
+  assert.equal(isLoanEditableByStudent('DRAFT'), true)
+  assert.equal(isLoanEditableByStudent('DIAJUKAN'), true)
+  assert.equal(getLoanLockMessage('DRAFT'), null)
+  assert.equal(getLoanLockMessage('DIAJUKAN'), null)
+
+  for (const status of ['DIVERIFIKASI_TU', 'DIPROSES_BAUM', 'DISETUJUI', 'DIKELUARKAN', 'SELESAI', 'DITOLAK']) {
+    assert.equal(isLoanEditableByStudent(status), false)
+    const msg = getLoanLockMessage(status)
+    assert.ok(typeof msg === 'string' && msg.includes('pengajuan baru'), `lock message missing for ${status}`)
+  }
+})
+
+test('createEditDraftFromLoan maps room and lab correctly', () => {
+  const roomDraft = createEditDraftFromLoan(makeLoan({ roomId: 'room-6-1', labId: null, tanggalMulai: '2026-12-30T00:00:00.000Z' }))
+  assert.equal(roomDraft.resourceType, 'room')
+  assert.equal(roomDraft.resourceId, 'room-6-1')
+  assert.equal(roomDraft.tanggalMulai, '2026-12-30')
+
+  const labDraft = createEditDraftFromLoan(makeLoan({ roomId: null, labId: 'lab-si' }))
+  assert.equal(labDraft.resourceType, 'lab')
+  assert.equal(labDraft.resourceId, 'lab-si')
+})
+
+test('validateLoanEditDraft enforces H-7, duration, required fields, and max length', () => {
+  const minDate = '2026-12-26'
+  const valid = createEditDraftFromLoan(makeLoan({ tanggalMulai: '2026-12-30', durasiHari: 2 }))
+  assert.equal(validateLoanEditDraft(valid, minDate), null)
+
+  assert.match(validateLoanEditDraft({ ...valid, tanggalMulai: '2026-12-25' }, minDate), /H-7/i)
+  assert.match(validateLoanEditDraft({ ...valid, tanggalMulai: '' }, minDate), /tanggal/i)
+  assert.match(validateLoanEditDraft({ ...valid, durasiHari: 0 }, minDate), /durasi/i)
+  assert.match(validateLoanEditDraft({ ...valid, durasiHari: 1.5 }, minDate), /durasi/i)
+  assert.match(validateLoanEditDraft({ ...valid, keperluan: '   ' }, minDate), /keperluan/i)
+  assert.match(validateLoanEditDraft({ ...valid, keperluan: 'x'.repeat(1001) }, minDate), /1000/i)
+  assert.match(validateLoanEditDraft({ ...valid, unitKerja: '' }, minDate), /unit kerja/i)
+  assert.match(validateLoanEditDraft({ ...valid, penanggungJawab: '' }, minDate), /penanggung jawab/i)
+  assert.match(validateLoanEditDraft({ ...valid, kontakPeminjam: '' }, minDate), /kontak/i)
+  assert.match(validateLoanEditDraft({ ...valid, resourceId: '' }, minDate), /ruang kelas/i)
+})
+
+test('approval letter helpers allow download only after DISETUJUI and format metadata', () => {
+  for (const status of ['DRAFT', 'DIAJUKAN', 'DIVERIFIKASI_TU', 'DIPROSES_BAUM', 'DITOLAK']) {
+    assert.equal(isApprovalLetterAvailable(status), false)
+  }
+  for (const status of ['DISETUJUI', 'DIKELUARKAN', 'SELESAI']) {
+    assert.equal(isApprovalLetterAvailable(status), true)
+  }
+
+  assert.equal(
+    getApprovalLetterEndpoint('abc/123'),
+    '/loan-requests/abc%2F123/approval-letter',
+  )
+  assert.equal(
+    buildApprovalLetterFilename({ id: 'abcd1234-ef56', tanggalMulai: '2026-12-30' }),
+    'surat-persetujuan-2026-12-30-abcd1234.pdf',
+  )
+  assert.equal(
+    buildLetterReferenceNumber({ id: 'abcd1234-ef56', createdAt: '2026-12-19T08:00:00.000Z' }),
+    'BAUM/UKRI/2026/ABCD1234',
+  )
 })
