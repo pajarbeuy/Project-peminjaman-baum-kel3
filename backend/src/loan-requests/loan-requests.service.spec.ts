@@ -332,18 +332,18 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
         rejectionReason: null,
       };
       const lockQb = {
-      where: jest.fn().mockReturnThis(),
-      setLock: jest.fn().mockReturnThis(),
-      getOne: jest.fn().mockResolvedValue(request),
-    };
-    const conflictQb = {
-      where: jest.fn().mockReturnThis(),
-      andWhere: jest.fn().mockReturnThis(),
-      getOne: jest.fn().mockResolvedValue(null),
-    };
-    requestRepository.createQueryBuilder
-      .mockImplementationOnce(() => lockQb)
-      .mockImplementationOnce(() => conflictQb);
+        where: jest.fn().mockReturnThis(),
+        setLock: jest.fn().mockReturnThis(),
+        getOne: jest.fn().mockResolvedValue(request),
+      };
+      const conflictQb = {
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getOne: jest.fn().mockResolvedValue(null),
+      };
+      requestRepository.createQueryBuilder
+        .mockImplementationOnce(() => lockQb)
+        .mockImplementationOnce(() => conflictQb);
 
       await expect(
         service.transition(request.id, 'actor-id', role, 'approve'),

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { apiDownload, apiRequest } from '../services/api'
+import { ApiError, apiDownload, apiRequest } from '../services/api'
 import {
   DOCUMENT_KIND_LABELS,
+  MAX_REJECTION_REASON_LENGTH,
   STATUS_META,
   WORKFLOW_STEPS,
   filterLoanRequests,
@@ -11,15 +12,24 @@ import {
   formatRoleLabel,
   getAvailableActions,
   getDocumentDownloadEndpoint,
+  getRejectAction,
+  getRejectReasonPresets,
   getReviewDetailEndpoint,
   getReviewListEndpoint,
   getTuChecklistIssues,
   isActionableForRole,
+  validateRejectionReason,
   type LoanActionDefinition,
   type LoanDocumentMeta,
   type LoanRequestDetail,
   type LoanRequestReport,
 } from '../utils/loanApproval'
+import type { ManualStatusTransitionPayload } from '../utils/notifications'
+import {
+  buildApprovalLetterFileMeta,
+  evaluateNfr02aLatency,
+  isSuratPdfEligible,
+} from '../utils/approvalLetterService'
 
 type PanelUser = {
   namaLengkap: string
@@ -80,7 +90,13 @@ function getHeadingCopy(role: string): { kicker: string; title: string; subtitle
   }
 }
 
-export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
+export default function LoanApprovalPanel({
+  user,
+  onStatusTransition,
+}: {
+  user: PanelUser
+  onStatusTransition?: (payload: ManualStatusTransitionPayload) => void
+}) {
   const listEndpoint = getReviewListEndpoint(user.role)
   const isTu = user.role === 'TU'
   const isReadOnlyRole = user.role === 'KABIRO'
@@ -104,6 +120,22 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
 
   const [docBusyId, setDocBusyId] = useState<string | null>(null)
   const [docError, setDocError] = useState('')
+  const [suratPdfBusy, setSuratPdfBusy] = useState(false)
+  const [suratPdfNotice, setSuratPdfNotice] = useState<{
+    tone: 'success' | 'error'
+    message: string
+  } | null>(null)
+
+  const [rejectTarget, setRejectTarget] = useState<{
+    request: LoanRequestReport
+    action: LoanActionDefinition
+  } | null>(null)
+  const [quickRejectReason, setQuickRejectReason] = useState('')
+  const [quickRejectError, setQuickRejectError] = useState('')
+  const [quickRejectApiError, setQuickRejectApiError] = useState('')
+  const [quickRejectBusy, setQuickRejectBusy] = useState(false)
+
+  const rejectReasonPresets = useMemo(() => getRejectReasonPresets(user.role), [user.role])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -165,16 +197,35 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
     setRejectValidationError('')
     setModalNotice(null)
     setDocError('')
+    setSuratPdfNotice(null)
+    setSuratPdfBusy(false)
   }, [submittingAction])
 
+  const closeRejectModal = useCallback(() => {
+    if (quickRejectBusy) return
+    setRejectTarget(null)
+    setQuickRejectReason('')
+    setQuickRejectError('')
+    setQuickRejectApiError('')
+  }, [quickRejectBusy])
+
   useEffect(() => {
-    if (!selectedSummary) return
+    if (!selectedSummary && !rejectTarget) return
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeModal()
+      if (event.key !== 'Escape') return
+      if (rejectTarget) closeRejectModal()
+      else closeModal()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [selectedSummary, closeModal])
+  }, [selectedSummary, rejectTarget, closeModal, closeRejectModal])
+
+  function openRejectModal(request: LoanRequestReport, action: LoanActionDefinition) {
+    setRejectTarget({ request, action })
+    setQuickRejectReason('')
+    setQuickRejectError('')
+    setQuickRejectApiError('')
+  }
 
   function openDetail(request: LoanRequestReport) {
     setSelectedSummary(request)
@@ -183,6 +234,8 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
     setRejectValidationError('')
     setModalNotice(null)
     setDocError('')
+    setSuratPdfNotice(null)
+    setSuratPdfBusy(false)
     loadDetail(request.id)
   }
 
@@ -315,6 +368,8 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
     if (!activeReport) return
     setDocBusyId(doc.id)
     setDocError('')
+    setSuratPdfNotice(null)
+    setSuratPdfBusy(false)
     try {
       const endpoint = getDocumentDownloadEndpoint(user.role, activeReport.id, doc.id)
       const file = await apiDownload(endpoint, doc.namaAsli)
@@ -348,20 +403,105 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
     }
   }
 
+  async function handleDownloadSuratPdf(report: LoanRequestReport) {
+    if (!isSuratPdfEligible(report.status)) return
+    const meta = buildApprovalLetterFileMeta(report.id, report.tanggalMulai)
+    setSuratPdfBusy(true)
+    setSuratPdfNotice(null)
+    const startedAt = performance.now()
+    try {
+      let endpointUsed = meta.primaryEndpoint
+      let file
+      try {
+        file = await apiDownload(meta.primaryEndpoint, meta.suggestedFilename)
+      } catch (primaryError) {
+        if (
+          primaryError instanceof ApiError
+          && (primaryError.status === 404 || primaryError.status === 405)
+        ) {
+          endpointUsed = meta.fallbackEndpoint
+          file = await apiDownload(meta.fallbackEndpoint, meta.suggestedFilename)
+        } else {
+          throw primaryError
+        }
+      }
+      const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt))
+      const nfr = evaluateNfr02aLatency(elapsedMs)
+      const objectUrl = URL.createObjectURL(file.blob)
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = file.filename
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(objectUrl)
+      setSuratPdfNotice({
+        tone: 'success',
+        message: `Surat PDF (${file.filename}) diunduh via ${endpointUsed} · ${nfr.label}.`,
+      })
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+        setSuratPdfNotice({
+          tone: 'error',
+          message:
+            'Endpoint backend GET /loan-requests/{id}/surat-pdf belum aktif. Pembuatan PDF otomatis saat DISETUJUI menunggu implementasi layanan PDF backend.',
+        })
+      } else {
+        setSuratPdfNotice({
+          tone: 'error',
+          message: error instanceof Error ? error.message : 'Gagal mengunduh surat PDF.',
+        })
+      }
+    } finally {
+      setSuratPdfBusy(false)
+    }
+  }
+
   async function handleExecuteAction(action: LoanActionDefinition) {
     if (!activeReport) return
     const trimmedReason = rejectReason.trim()
-    if (action.requiresReason && !trimmedReason) {
-      setRejectValidationError('Alasan penolakan wajib diisi sebelum mengonfirmasi.')
-      return
+    if (action.requiresReason) {
+      const validationMessage = validateRejectionReason(rejectReason)
+      if (validationMessage) {
+        setRejectValidationError(validationMessage)
+        return
+      }
     }
     setRejectValidationError('')
     setSubmittingAction(true)
     setModalNotice(null)
     try {
-      await apiRequest<LoanRequestReport>(action.endpoint, {
+      const updated = await apiRequest<LoanRequestReport>(action.endpoint, {
         method: 'POST',
         ...(action.requiresReason ? { body: JSON.stringify({ alasan: trimmedReason }) } : {}),
+      })
+      const resourceLabel = activeReport.ruang
+        ? `Ruang ${activeReport.ruang.kode} · Lt. ${activeReport.ruang.lantai}`
+        : activeReport.laboratorium
+          ? `${activeReport.laboratorium.nama} · ${activeReport.laboratorium.kode}`
+          : 'Sarana'
+      onStatusTransition?.({
+        loanId: activeReport.id,
+        fromStatus: activeReport.status,
+        toStatus: updated?.status ?? (
+          action.key === 'verify'
+            ? 'DIVERIFIKASI_TU'
+            : action.key === 'process'
+              ? 'DIPROSES_BAUM'
+              : action.key === 'approve'
+                ? 'DISETUJUI'
+                : action.key === 'handover'
+                  ? 'DIKELUARKAN'
+                  : action.key === 'return'
+                    ? 'SELESAI'
+                    : 'DITOLAK'
+        ),
+        resourceLabel,
+        keperluan: activeReport.keperluan,
+        requesterName: activeReport.peminjam?.namaLengkap ?? null,
+        reason: action.requiresReason ? trimmedReason : null,
+        actorRole: user.role,
+        actorName: user.namaLengkap,
       })
       setPendingAction(null)
       setRejectReason('')
@@ -373,6 +513,54 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
       setModalNotice({ tone: 'error', message: getErrorText(error) })
     } finally {
       setSubmittingAction(false)
+    }
+  }
+
+  async function handleQuickRejectSubmit() {
+    if (!rejectTarget) return
+    const validationMessage = validateRejectionReason(quickRejectReason)
+    if (validationMessage) {
+      setQuickRejectError(validationMessage)
+      return
+    }
+    const borrowerName = rejectTarget.request.peminjam?.namaLengkap ?? rejectTarget.request.id
+    setQuickRejectError('')
+    setQuickRejectApiError('')
+    setQuickRejectBusy(true)
+    try {
+      const target = rejectTarget.request
+      const trimmed = quickRejectReason.trim()
+      const updated = await apiRequest<LoanRequestReport>(rejectTarget.action.endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ alasan: trimmed }),
+      })
+      const resourceLabel = target.ruang
+        ? `Ruang ${target.ruang.kode} · Lt. ${target.ruang.lantai}`
+        : target.laboratorium
+          ? `${target.laboratorium.nama} · ${target.laboratorium.kode}`
+          : 'Sarana'
+      onStatusTransition?.({
+        loanId: target.id,
+        fromStatus: target.status,
+        toStatus: updated?.status ?? 'DITOLAK',
+        resourceLabel,
+        keperluan: target.keperluan,
+        requesterName: target.peminjam?.namaLengkap ?? null,
+        reason: trimmed,
+        actorRole: user.role,
+        actorName: user.namaLengkap,
+      })
+      setRejectTarget(null)
+      setQuickRejectReason('')
+      setPageNotice({
+        tone: 'success',
+        message: `Pengajuan atas nama ${borrowerName} berhasil ditolak.`,
+      })
+      setRefreshKey((key) => key + 1)
+    } catch (error) {
+      setQuickRejectApiError(getErrorText(error))
+    } finally {
+      setQuickRejectBusy(false)
     }
   }
 
@@ -533,6 +721,7 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
               {filteredRequests.map((request) => {
                 const statusInfo = STATUS_META[request.status]
                 const actionable = isActionableForRole(user.role, request)
+                const rejectAction = getRejectAction(user.role, request)
                 const docCount =
                   Number(request.kelengkapanBerkas.suratBidang3) +
                   Number(request.kelengkapanBerkas.biodata) +
@@ -582,15 +771,32 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
                         <span aria-hidden="true">{statusInfo.icon}</span>
                         <span>{statusInfo.shortLabel}</span>
                       </span>
+                      {request.status === 'DITOLAK' && request.rejectionReason?.trim() && (
+                        <p className="st-table-reject-reason" title={request.rejectionReason}>
+                          Alasan: {request.rejectionReason}
+                        </p>
+                      )}
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        className={actionable ? 'st-button' : 'st-button st-button-secondary'}
-                        onClick={() => openDetail(request)}
-                      >
-                        {actionable ? 'Periksa & konfirmasi' : 'Lihat detail'}
-                      </button>
+                      <div className="st-row-actions">
+                        <button
+                          type="button"
+                          className={actionable ? 'st-button' : 'st-button st-button-secondary'}
+                          onClick={() => openDetail(request)}
+                        >
+                          {actionable ? 'Periksa & konfirmasi' : 'Lihat detail'}
+                        </button>
+                        {rejectAction && (
+                          <button
+                            type="button"
+                            className="st-button st-button-danger"
+                            aria-label={`Tolak pengajuan ${request.peminjam?.namaLengkap ?? request.id}`}
+                            onClick={() => openRejectModal(request, rejectAction)}
+                          >
+                            Tolak
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 )
@@ -885,6 +1091,35 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
               </p>
             </div>
 
+            {isSuratPdfEligible(activeReport.status) && (
+              <div className="st-detail-card">
+                <div className="st-detail-card-head">
+                  <h3>Surat persetujuan PDF (otomatis saat DISETUJUI)</h3>
+                  <button
+                    type="button"
+                    className="st-button st-button-secondary"
+                    disabled={suratPdfBusy}
+                    onClick={() => void handleDownloadSuratPdf(activeReport)}
+                  >
+                    {suratPdfBusy ? 'Mengunduh…' : 'Unduh surat-pdf'}
+                  </button>
+                </div>
+                <p className="st-note">
+                  Endpoint kontrak: <code>GET /loan-requests/&#123;id&#125;/surat-pdf</code> ·
+                  Target pembuatan <strong>NFR-02a &lt; 10 detik</strong>. Lokasi berkas fisik
+                  disimpan privat di backend.
+                </p>
+                {suratPdfNotice && (
+                  <div
+                    className={`st-alert ${suratPdfNotice.tone === 'success' ? 'is-success' : ''}`}
+                    role={suratPdfNotice.tone === 'error' ? 'alert' : 'status'}
+                  >
+                    <span>{suratPdfNotice.message}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="st-detail-card">
               <h3>Riwayat status</h3>
               {detailState.loading ? (
@@ -981,11 +1216,29 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
                   >
                     <h4>{pendingAction.confirmTitle}</h4>
                     <p>{pendingAction.confirmDescription}</p>
+                    {rejectReasonPresets.length > 0 && (
+                      <div className="st-reason-presets" role="group" aria-label="Contoh alasan penolakan">
+                        {rejectReasonPresets.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            className="st-reason-chip"
+                            disabled={submittingAction}
+                            onClick={() => {
+                              setRejectReason(preset)
+                              setRejectValidationError('')
+                            }}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     <label htmlFor="reject-reason-input">Alasan penolakan (wajib)</label>
                     <textarea
                       id="reject-reason-input"
                       rows={3}
-                      maxLength={1000}
+                      maxLength={MAX_REJECTION_REASON_LENGTH}
                       value={rejectReason}
                       disabled={submittingAction}
                       placeholder="Tuliskan alasan penolakan yang jelas untuk peminjam…"
@@ -1007,7 +1260,7 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
                         <span />
                       )}
                       <small id="reject-reason-count" className="st-muted">
-                        {rejectReason.length}/1000
+                        {rejectReason.length}/{MAX_REJECTION_REASON_LENGTH}
                       </small>
                     </div>
                     <div className="st-row-actions">
@@ -1057,6 +1310,153 @@ export default function LoanApprovalPanel({ user }: { user: PanelUser }) {
                 )}
               </div>
             )}
+          </section>
+        </div>
+      )}
+
+      {rejectTarget && (
+        <div
+          className="st-modal-backdrop"
+          role="presentation"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeRejectModal()
+          }}
+        >
+          <section
+            className="st-modal st-reject-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reject-modal-title"
+          >
+            <button
+              type="button"
+              className="st-modal-close"
+              onClick={closeRejectModal}
+              aria-label="Tutup"
+              disabled={quickRejectBusy}
+            >
+              ×
+            </button>
+
+            <header className="st-review-header">
+              <div>
+                <p className="st-kicker">KONFIRMASI PENOLAKAN</p>
+                <h2 id="reject-modal-title">{rejectTarget.action.confirmTitle}</h2>
+                <p className="st-muted">{rejectTarget.action.confirmDescription}</p>
+              </div>
+            </header>
+
+            <dl className="st-reject-target-summary">
+              <div>
+                <dt>Peminjam</dt>
+                <dd>
+                  {rejectTarget.request.peminjam?.namaLengkap ?? 'Nama tidak tersedia'}
+                  {rejectTarget.request.peminjam?.nim ? ` (${rejectTarget.request.peminjam.nim})` : ''}
+                </dd>
+              </div>
+              <div>
+                <dt>Unit kerja</dt>
+                <dd>{rejectTarget.request.unitKerja || '—'}</dd>
+              </div>
+              <div>
+                <dt>Jadwal</dt>
+                <dd>
+                  {formatDateId(rejectTarget.request.tanggalMulai)} ({rejectTarget.request.durasiHari}{' '}
+                  hari)
+                </dd>
+              </div>
+              <div>
+                <dt>Sarana</dt>
+                <dd>
+                  {rejectTarget.request.ruang
+                    ? `Ruang ${rejectTarget.request.ruang.kode} · Lt. ${rejectTarget.request.ruang.lantai}`
+                    : rejectTarget.request.laboratorium
+                      ? `${rejectTarget.request.laboratorium.nama} · ${rejectTarget.request.laboratorium.kode}`
+                      : 'Sarana tidak tercatat'}
+                </dd>
+              </div>
+            </dl>
+
+            {quickRejectApiError && (
+              <div className="st-alert" role="alert">
+                <span>{quickRejectApiError}</span>
+              </div>
+            )}
+
+            <form
+              className="st-reject-panel"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void handleQuickRejectSubmit()
+              }}
+            >
+              {rejectReasonPresets.length > 0 && (
+                <div className="st-reason-presets" role="group" aria-label="Pilih alasan cepat">
+                  {rejectReasonPresets.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="st-reason-chip"
+                      disabled={quickRejectBusy}
+                      onClick={() => {
+                        setQuickRejectReason(preset)
+                        setQuickRejectError('')
+                      }}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <label htmlFor="quick-reject-reason">Alasan penolakan (wajib)</label>
+              <textarea
+                id="quick-reject-reason"
+                rows={4}
+                maxLength={MAX_REJECTION_REASON_LENGTH}
+                autoFocus
+                value={quickRejectReason}
+                disabled={quickRejectBusy}
+                placeholder="Tuliskan alasan penolakan yang jelas untuk peminjam…"
+                aria-invalid={quickRejectError ? 'true' : undefined}
+                aria-describedby={
+                  quickRejectError ? 'quick-reject-error quick-reject-count' : 'quick-reject-count'
+                }
+                onChange={(event) => {
+                  setQuickRejectReason(event.target.value)
+                  if (quickRejectError) setQuickRejectError('')
+                }}
+              />
+              <div className="st-reject-meta">
+                {quickRejectError ? (
+                  <span id="quick-reject-error" className="st-form-error" role="alert">
+                    {quickRejectError}
+                  </span>
+                ) : (
+                  <span />
+                )}
+                <small id="quick-reject-count" className="st-muted">
+                  {quickRejectReason.length}/{MAX_REJECTION_REASON_LENGTH}
+                </small>
+              </div>
+              <div className="st-row-actions">
+                <button
+                  type="submit"
+                  className="st-button st-button-danger-solid"
+                  disabled={quickRejectBusy}
+                >
+                  {quickRejectBusy ? 'Memproses…' : 'Konfirmasi penolakan'}
+                </button>
+                <button
+                  type="button"
+                  className="st-button st-button-secondary"
+                  disabled={quickRejectBusy}
+                  onClick={closeRejectModal}
+                >
+                  Batal
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       )}

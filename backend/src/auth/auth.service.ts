@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   ConflictException,
   Injectable,
@@ -5,8 +6,8 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { createHash } from 'node:crypto';
 import * as bcrypt from 'bcryptjs';
+import { isSessionIdleExpired } from './utils/session-idle.util';
 import { UsersService } from '../users/users.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -15,8 +16,6 @@ import { JwtPayload } from './interfaces/jwt-payload.interface';
 import { Role } from '../common/enums/role.enum';
 import { FacultiesService } from '../faculties/faculties.service';
 import { ProgramsService } from '../programs/programs.service';
-
-import { isSessionIdleExpired } from './utils/session-idle.util';
 
 const BCRYPT_SALT_ROUNDS = 12;
 
@@ -166,6 +165,7 @@ export class AuthService {
     const [accessToken, refreshToken] = await Promise.all([
       this.jwtService.signAsync(payload, {
         secret: this.configService.getOrThrow<string>('JWT_SECRET'),
+        // Sliding idle timeout 10 menit dikelola di JwtStrategy & AuthService via lastActivityAt
         expiresIn: '7d',
       }),
       this.jwtService.signAsync(payload, {
@@ -174,7 +174,7 @@ export class AuthService {
       }),
     ]);
 
-    // Pre-hash SHA-256 (64 char) agar tidak terpotong batas 72 byte bcrypt, lalu hash bcrypt
+    // Pre-hash SHA-256 (64 char) agar tidak terpotong batas 72 byte bcrypt
     const hashedRefreshToken = await bcrypt.hash(
       this.digestRefreshToken(refreshToken),
       BCRYPT_SALT_ROUNDS,
