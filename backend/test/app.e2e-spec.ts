@@ -8,6 +8,7 @@ import { JwtService } from '@nestjs/jwt';
 import { AppModule } from './../src/app.module';
 import { JwtAuthGuard } from './../src/auth/guards/jwt-auth.guard';
 import { Role } from './../src/common/enums/role.enum';
+import { UsersService } from './../src/users/users.service';
 
 describe('HealthController (e2e)', () => {
   let app: INestApplication<App>;
@@ -68,10 +69,15 @@ describe('HealthController (e2e)', () => {
 
     const jwtService = app.get(JwtService);
     const configService = app.get(ConfigService);
+    const usersService = app.get(UsersService);
+    const baumUser = await usersService.findByEmail('baum.staf@ukri.ac.id');
+    expect(baumUser).not.toBeNull();
+    await usersService.updateRefreshToken(baumUser!.id, 'e2e-session-hash');
+
     const accessToken = jwtService.sign(
       {
-        sub: 'e2e-baum-staff',
-        email: 'baum.staf@ukri.ac.id',
+        sub: baumUser!.id,
+        email: baumUser!.email,
         role: Role.BAUM_STAFF,
         fakultasId: null,
         programId: null,

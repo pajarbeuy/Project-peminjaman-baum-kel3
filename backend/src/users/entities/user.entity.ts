@@ -46,10 +46,16 @@ export class User {
 
   /**
    * Hash refresh token — select: false agar tidak bocor ke response.
-   * Di-clear saat logout.
+   * Di-clear saat logout atau saat sesi idle > 10 menit.
    */
   @Column({ type: 'varchar', nullable: true, select: false })
   hashedRefreshToken: string | null;
+
+  /**
+   * Waktu aktivitas terakhir untuk sliding idle session timeout (10 menit).
+   */
+  @Column({ type: 'datetime', nullable: true, select: false })
+  lastActivityAt: Date | null;
 
   @Column({ type: 'boolean', default: true })
   isActive: boolean;

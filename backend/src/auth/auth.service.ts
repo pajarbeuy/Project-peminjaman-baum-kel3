@@ -16,6 +16,8 @@ import { Role } from '../common/enums/role.enum';
 import { FacultiesService } from '../faculties/faculties.service';
 import { ProgramsService } from '../programs/programs.service';
 
+import { isSessionIdleExpired } from './utils/session-idle.util';
+
 const BCRYPT_SALT_ROUNDS = 12;
 
 @Injectable()
@@ -122,6 +124,13 @@ export class AuthService {
       throw genericError;
     }
 
+    if (isSessionIdleExpired(user.lastActivityAt)) {
+      await this.usersService.updateRefreshToken(user.id, null);
+      throw new UnauthorizedException(
+        'Sesi berakhir karena tidak ada aktivitas selama 10 menit. Silakan login kembali.',
+      );
+    }
+
     const isRefreshTokenValid = await bcrypt.compare(
       this.digestRefreshToken(refreshTokenFromRequest),
       user.hashedRefreshToken,
@@ -157,7 +166,7 @@ export class AuthService {
     const [accessToken, refreshToken] = await Promise.all([
       this.jwtService.signAsync(payload, {
         secret: this.configService.getOrThrow<string>('JWT_SECRET'),
-        expiresIn: '10m', // Sesuai keputusan OI-4
+        expiresIn: '7d',
       }),
       this.jwtService.signAsync(payload, {
         secret: this.configService.getOrThrow<string>('JWT_REFRESH_SECRET'),
