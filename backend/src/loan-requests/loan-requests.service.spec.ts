@@ -229,34 +229,31 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
   ];
 
   // ── Approval & Rejection authority ─────────────────────────────────────────
-  it.each([Role.BAUM_STAFF, Role.KABAG_UMUM])(
-    'allows %s to approve a processed request',
-    async (role) => {
-      const request = {
-        id: 'request-id',
-        status: LoanRequestStatus.DIPROSES_BAUM,
-        rejectionReason: null,
-      };
-      mockLockedRequest(request);
+  it('allows KABAG_UMUM to approve a processed request', async () => {
+    const request = {
+      id: 'request-id',
+      status: LoanRequestStatus.DIPROSES_BAUM,
+      rejectionReason: null,
+    };
+    mockLockedRequest(request);
 
-      const result = await service.transition(
-        request.id,
-        'actor-id',
-        role,
-        'approve',
-      );
+    const result = await service.transition(
+      request.id,
+      'actor-id',
+      Role.KABAG_UMUM,
+      'approve',
+    );
 
-      expect(result.status).toBe(LoanRequestStatus.DISETUJUI);
-      expect(requestRepository.save).toHaveBeenCalledWith(request);
-      expect(historyRepository.save).toHaveBeenCalledWith(
-        expect.objectContaining({
-          fromStatus: LoanRequestStatus.DIPROSES_BAUM,
-          toStatus: LoanRequestStatus.DISETUJUI,
-          actorRole: role,
-        }),
-      );
-    },
-  );
+    expect(result.status).toBe(LoanRequestStatus.DISETUJUI);
+    expect(requestRepository.save).toHaveBeenCalledWith(request);
+    expect(historyRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fromStatus: LoanRequestStatus.DIPROSES_BAUM,
+        toStatus: LoanRequestStatus.DISETUJUI,
+        actorRole: Role.KABAG_UMUM,
+      }),
+    );
+  });
 
   it.each([Role.BAUM_STAFF, Role.KABAG_UMUM])(
     'allows %s to reject with a reason',
@@ -286,18 +283,21 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
     },
   );
 
-  it('does not allow a non-approver to approve', async () => {
-    const request = {
-      id: 'request-id',
-      status: LoanRequestStatus.DIPROSES_BAUM,
-      rejectionReason: null,
-    };
-    mockLockedRequest(request);
+  it.each([Role.TU, Role.BAUM_STAFF, Role.KABIRO, Role.MAHASISWA])(
+    'does not allow %s (non-KABAG_UMUM) to approve',
+    async (role) => {
+      const request = {
+        id: 'request-id',
+        status: LoanRequestStatus.DIPROSES_BAUM,
+        rejectionReason: null,
+      };
+      mockLockedRequest(request);
 
-    await expect(
-      service.transition(request.id, 'actor-id', Role.TU, 'approve'),
-    ).rejects.toBeInstanceOf(ConflictException);
-  });
+      await expect(
+        service.transition(request.id, 'actor-id', role, 'approve'),
+      ).rejects.toBeInstanceOf(ConflictException);
+    },
+  );
 
   it('requires a reason when BAUM rejects', async () => {
     const request = {
