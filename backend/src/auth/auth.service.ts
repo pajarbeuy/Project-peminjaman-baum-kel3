@@ -6,7 +6,6 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { createHash } from 'node:crypto';
 import * as bcrypt from 'bcryptjs';
 import { isSessionIdleExpired } from './utils/session-idle.util';
 import { UsersService } from '../users/users.service';
