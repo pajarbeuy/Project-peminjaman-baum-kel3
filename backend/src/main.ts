@@ -3,9 +3,16 @@ import { ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
+import {
+  createAuthRateLimitMiddleware,
+  securityHeadersMiddleware,
+} from './common/middleware/http-security.middleware';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+
+  app.use(securityHeadersMiddleware);
+  app.use(createAuthRateLimitMiddleware());
 
   app.enableCors({
     origin: process.env.FRONTEND_URL ?? 'http://localhost:5173',
