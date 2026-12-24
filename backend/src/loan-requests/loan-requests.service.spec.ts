@@ -1119,7 +1119,7 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
     const setLockCalls: string[] = [];
     itemRepository.createQueryBuilder.mockImplementation(() => {
       let currentId = '';
-      const qb = {
+      const qb: Record<string, jest.Mock> = {
         where: jest.fn((_sql: string, params?: { id?: string }) => {
           if (params?.id) currentId = params.id;
           return qb;
@@ -1141,7 +1141,7 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
     const req = { id: 'req-1', status: LoanRequestStatus.DISETUJUI };
     const reqLockCalls: string[] = [];
     requestRepository.createQueryBuilder.mockImplementation(() => {
-      const qb = {
+      const qb: Record<string, jest.Mock> = {
         where: jest.fn().mockReturnThis(),
         setLock: jest.fn((mode: string) => {
           reqLockCalls.push(mode);
