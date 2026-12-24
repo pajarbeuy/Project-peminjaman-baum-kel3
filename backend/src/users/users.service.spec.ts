@@ -26,6 +26,7 @@ function makeTuUser(overrides: Partial<User> = {}): User {
     fakultasId: FACULTY_FIKSI_ID,
     programId: null,
     hashedRefreshToken: 'hashed-refresh',
+    lastActivityAt: null,
     isActive: true,
     createdAt: new Date('2026-12-01T08:00:00.000Z'),
     updatedAt: new Date('2026-12-01T08:00:00.000Z'),
