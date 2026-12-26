@@ -3,7 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository, In } from 'typeorm';
 import { createReadStream } from 'node:fs';
 import { stat, mkdir, unlink, writeFile } from 'node:fs/promises';
-import { join, resolve, sep } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { LoanRequest } from './entities/loan-request.entity';
 import { LoanRequestItem } from './entities/loan-request-item.entity';
@@ -290,10 +290,17 @@ export class LoanRequestsService {
     });
   }
 
-  async findMine(userId: string) {
+  async findMine(userId: string, page?: number, limit?: number) {
+    const pagination = this.normalizePagination(page, limit);
     const requests = await this.requests.find({
       where: { userId },
       order: { createdAt: 'DESC' },
+      ...(pagination
+        ? {
+            skip: (pagination.page - 1) * pagination.limit,
+            take: pagination.limit,
+          }
+        : {}),
     });
     return requests.map((request) => ({
       ...request,
@@ -301,15 +308,19 @@ export class LoanRequestsService {
     }));
   }
 
-  async findTuFacultyRequests(actorId: string) {
+  async findTuFacultyRequests(actorId: string, page?: number, limit?: number) {
+    const pagination = this.normalizePagination(page, limit);
     const facultyId = await this.getTuFaculty(actorId, this.users);
-    const requests = await this.requests.createQueryBuilder('request')
+    const qb = this.requests.createQueryBuilder('request')
       .innerJoin(User, 'student', 'student.id = request.userId')
       .where('student.fakultasId = :facultyId', { facultyId })
       .andWhere('student.role = :studentRole', { studentRole: Role.MAHASISWA })
       .andWhere('request.status != :draftStatus', { draftStatus: LoanRequestStatus.DRAFT })
-      .orderBy('request.createdAt', 'DESC')
-      .getMany();
+      .orderBy('request.createdAt', 'DESC');
+    if (pagination) {
+      qb.skip((pagination.page - 1) * pagination.limit).take(pagination.limit);
+    }
+    const requests = await qb.getMany();
     return this.hydrateLoanRequests(requests);
   }
 
@@ -328,7 +339,12 @@ export class LoanRequestsService {
     return { ...hydrated, riwayatStatus, notifikasiKabiro };
   }
 
-  async findBaumRequests(status?: LoanRequestStatus) {
+  async findBaumRequests(
+    status?: LoanRequestStatus,
+    page?: number,
+    limit?: number,
+  ) {
+    const pagination = this.normalizePagination(page, limit);
     if (status && !(BAUM_VISIBLE_STATUSES as readonly LoanRequestStatus[]).includes(status)) {
       throw new BadRequestException('Filter status tidak valid untuk antrean BAUM.');
     }
@@ -357,7 +373,11 @@ export class LoanRequestsService {
       );
     }
 
-    const requests = await qb.orderBy('request.createdAt', 'DESC').getMany();
+    qb.orderBy('request.createdAt', 'DESC');
+    if (pagination) {
+      qb.skip((pagination.page - 1) * pagination.limit).take(pagination.limit);
+    }
+    const requests = await qb.getMany();
     return this.hydrateLoanRequests(requests);
   }
 
@@ -488,9 +508,11 @@ export class LoanRequestsService {
     const maxBytes = Number(process.env.UPLOAD_MAX_BYTES ?? 10 * 1024 * 1024);
     if (file.size > maxBytes) throw new BadRequestException('Ukuran dokumen melebihi batas konfigurasi.');
 
-    const relativePath = join('storage', 'private', 'documents', `${randomUUID()}`);
-    const absolutePath = join(process.cwd(), relativePath);
-    await mkdir(join(process.cwd(), 'storage', 'private', 'documents'), { recursive: true });
+    const storageRoot = this.getPrivateDocumentsRoot();
+    const fileId = randomUUID();
+    const relativePath = join('storage', 'private', 'documents', fileId);
+    const absolutePath = join(storageRoot, fileId);
+    await mkdir(storageRoot, { recursive: true });
     await writeFile(absolutePath, file.buffer);
 
     let replacedPaths: string[] = [];
@@ -533,7 +555,9 @@ export class LoanRequestsService {
     }
 
     for (const oldPath of replacedPaths) {
-      await unlink(resolve(process.cwd(), oldPath)).catch(() => undefined);
+      await unlink(this.resolvePrivateDocumentPath(oldPath)).catch(
+        () => undefined,
+      );
     }
 
     return {
@@ -851,8 +875,16 @@ export class LoanRequestsService {
 
     const docsByRequest = new Map<string, LoanDocument[]>();
     const detailsByRequest = new Map<string, LoanRequestItem[]>();
-    for (const document of documents) docsByRequest.set(document.loanRequestId, [...(docsByRequest.get(document.loanRequestId) ?? []), document]);
-    for (const detail of requestItems) detailsByRequest.set(detail.loanRequestId, [...(detailsByRequest.get(detail.loanRequestId) ?? []), detail]);
+    for (const document of documents) {
+      const list = docsByRequest.get(document.loanRequestId);
+      if (list) list.push(document);
+      else docsByRequest.set(document.loanRequestId, [document]);
+    }
+    for (const detail of requestItems) {
+      const list = detailsByRequest.get(detail.loanRequestId);
+      if (list) list.push(detail);
+      else detailsByRequest.set(detail.loanRequestId, [detail]);
+    }
 
     const studentsById = new Map(students.map((student) => [student.id, student]));
     const itemsById = new Map(itemRows.map((item) => [item.id, item]));
@@ -917,9 +949,7 @@ export class LoanRequestsService {
   private async readPrivateDocument(requestId: string, documentId: string) {
     const document = await this.documents.findOne({ where: { id: documentId, loanRequestId: requestId } });
     if (!document) throw new NotFoundException('Dokumen tidak ditemukan.');
-    const storageRoot = resolve(process.cwd(), 'storage', 'private', 'documents');
-    const filePath = resolve(process.cwd(), document.storagePath);
-    if (!filePath.startsWith(`${storageRoot}${sep}`)) throw new ForbiddenException('Lokasi dokumen tidak valid.');
+    const filePath = this.resolvePrivateDocumentPath(document.storagePath);
     try {
       const fileStat = await stat(filePath);
       if (!fileStat.isFile()) throw new NotFoundException('File dokumen tidak ditemukan.');
@@ -927,6 +957,45 @@ export class LoanRequestsService {
       throw new NotFoundException('File dokumen tidak ditemukan.');
     }
     return { stream: createReadStream(filePath), mimeType: document.mimeType, filename: document.namaAsli };
+  }
+
+  private getPrivateDocumentsRoot(): string {
+    return resolve(
+      process.env.PRIVATE_DOCUMENTS_DIR ||
+        join(process.cwd(), 'storage', 'private', 'documents'),
+    );
+  }
+
+  private resolvePrivateDocumentPath(storagePath: string): string {
+    const storageRoot = this.getPrivateDocumentsRoot();
+    const filePath = resolve(storageRoot, basename(storagePath));
+    if (!filePath.startsWith(`${storageRoot}${sep}`)) {
+      throw new ForbiddenException('Lokasi dokumen tidak valid.');
+    }
+    return filePath;
+  }
+
+  private normalizePagination(
+    page?: number,
+    limit?: number,
+  ): { page: number; limit: number } | null {
+    if (page === undefined && limit === undefined) {
+      return null;
+    }
+    const parsedPage = Number(page ?? 1);
+    const parsedLimit = Number(limit ?? 20);
+    if (
+      !Number.isInteger(parsedPage) ||
+      parsedPage < 1 ||
+      !Number.isInteger(parsedLimit) ||
+      parsedLimit < 1 ||
+      parsedLimit > 100
+    ) {
+      throw new BadRequestException(
+        'Parameter pagination page (>= 1) dan limit (1-100) harus berupa bilangan bulat valid.',
+      );
+    }
+    return { page: parsedPage, limit: parsedLimit };
   }
 
   private async assertBaumRequestScope(request: LoanRequest): Promise<void> {
