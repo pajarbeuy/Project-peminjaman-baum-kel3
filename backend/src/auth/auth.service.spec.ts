@@ -47,10 +47,12 @@ describe('AuthController & AuthService refresh flow (BUG-02)', () => {
         ...mockUser,
         isActive: userActive,
         hashedRefreshToken: storedRefreshHash,
+        lastActivityAt: new Date(),
       })),
       updateRefreshToken: jest.fn(async (_id: string, hash: string | null) => {
         storedRefreshHash = hash;
       }),
+      touchLastActivity: jest.fn(async () => undefined),
       getProfile: jest.fn(async () => ({
         ...mockUser,
         isActive: userActive,
