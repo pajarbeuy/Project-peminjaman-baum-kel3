@@ -5,15 +5,15 @@
 - **Tanggal:** 2026-12-19
 - **Branch aktif:** `fitur_ketersediaan_dan_pengajuan_barang`
 - **Referensi:**
-  - [architecture.md](../.agents/architecture.md)
-  - [business_rules.md](../.agents/business_rules.md)
-  - [security.md](../.agents/security.md)
-  - [backend_rules.md](../.agents/rules/backend_rules.md)
+  - [architecture.md](../../.agents/architecture.md)
+  - [business_rules.md](../../.agents/business_rules.md)
+  - [security.md](../../.agents/security.md)
+  - [backend_rules.md](../../.agents/rules/backend_rules.md)
   - [API_Backend_Untuk_Frontend.md](./API_Backend_Untuk_Frontend.md)
 
 ### Konteks arsitektur saat ini
 - **Stack backend:** REST API NestJS + TypeORM + MySQL + JWT (`accessToken` berlaku 10 menit, `refreshToken` 7 hari) + Swagger + Docker.
-- **Batasan arsitektur:** sesuai [architecture.md](../.agents/architecture.md), proyek menghindari penambahan Redis, message broker, microservices, atau dependency besar tanpa kebutuhan terverifikasi dan persetujuan PM.
+- **Batasan arsitektur:** sesuai [architecture.md](../../.agents/architecture.md), proyek menghindari penambahan Redis, message broker, microservices, atau dependency besar tanpa kebutuhan terverifikasi dan persetujuan PM.
 - **Fondasi notifikasi yang tersedia:** tabel `notifications` sudah terindeks dengan `IDX_notifications_recipient_created (recipientId, createdAt)` dan `IDX_notifications_request (loanRequestId)`, serta endpoint `GET /api/v1/notifications`.
 - **Fitur yang membutuhkan pembaruan data di UI:**
   1. Notifikasi dalam aplikasi (saat keputusan/status berubah).
@@ -45,7 +45,7 @@
 - **REST Polling:** dengan indeks `(recipientId, createdAt)` pada `notifications`, satu query cek notifikasi milik satu pengguna sangat ringan. Apabila frontend memakai *Page Visibility API* (`document.hidden`) agar polling berhenti ketika tab tidak aktif, beban efektif turun drastis. Sebagai ilustrasi estimasi beban:
   - 100 pengguna aktif bersamaan × 1 request per 30 detik ≈ **3,3 request/detik**.
   - 100 pengguna aktif bersamaan × 1 request per 60 detik ≈ **1,7 request/detik**.
-  - Angka tersebut masih jauh di bawah kapasitas NestJS + MySQL tunggal untuk skala layanan kampus. *(Catatan: target performa resmi masih harus diuji melalui load test sesuai [project_context.md](../.agents/project_context.md).)*
+  - Angka tersebut masih jauh di bawah kapasitas NestJS + MySQL tunggal untuk skala layanan kampus. *(Catatan: target performa resmi masih harus diuji melalui load test sesuai [project_context.md](../../.agents/project_context.md).)*
 - **WebSocket:** lebih hemat untuk *round-trip* saat frekuensi perubahan data sangat tinggi (ratusan event per menit per pengguna). Namun untuk sistem peminjaman dengan frekuensi transisi rendah, biaya mempertahankan ratusan koneksi idle, heartbeat, serta prasyarat Redis/sticky session bila backend dijalankan lebih dari 1 container justru lebih tinggi daripada manfaatnya.
 
 ### B. Kerumitan teknis & keamanan
@@ -89,5 +89,5 @@
 ---
 
 ## 4. Open Issues Terkait
-- Target performa/SLA latensi pembaruan notifikasi dan estimasi jumlah pengguna aktif bersamaan saat jam puncak belum ditetapkan final oleh stakeholder ([project_context.md](../.agents/project_context.md)).
-- Kanal notifikasi tambahan di luar aplikasi (email/WhatsApp) masih berstatus belum final ([business_rules.md](../.agents/business_rules.md)).
+- Target performa/SLA latensi pembaruan notifikasi dan estimasi jumlah pengguna aktif bersamaan saat jam puncak belum ditetapkan final oleh stakeholder ([project_context.md](../../.agents/project_context.md)).
+- Kanal notifikasi tambahan di luar aplikasi (email/WhatsApp) masih berstatus belum final ([business_rules.md](../../.agents/business_rules.md)).
