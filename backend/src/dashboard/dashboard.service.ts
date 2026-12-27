@@ -118,27 +118,22 @@ export class DashboardService {
           : Promise.resolve(undefined),
       ]);
 
-    const facilityRequests = activeRequests.filter(
+    // Hidrasi sekali untuk seluruh activeRequests lalu turunkan subset di memori (hindari query berulang)
+    const hydratedAll = await this.hydrateRequests(activeRequests, true);
+    const hydratedActive = hydratedAll.filter(
       (req) =>
         req.status === LoanRequestStatus.DISETUJUI ||
         req.status === LoanRequestStatus.DIKELUARKAN,
     );
-    const issuedRequests = facilityRequests.filter(
+    const hydratedIssued = hydratedActive.filter(
       (req) => req.status === LoanRequestStatus.DIKELUARKAN,
     );
-    const overdueWaitingRequests = activeRequests
-      .filter(
-        (req) =>
-          req.status === LoanRequestStatus.DIVERIFIKASI_TU ||
-          req.status === LoanRequestStatus.DIPROSES_BAUM,
-      )
-      .filter((req) => evaluateLoanWaitSla(req).melewatiBatasWaktuTunggu);
-
-    const [hydratedActive, hydratedIssued, hydratedOverdue] = await Promise.all([
-      this.hydrateRequests(facilityRequests, false),
-      this.hydrateRequests(issuedRequests, true),
-      this.hydrateRequests(overdueWaitingRequests, true),
-    ]);
+    const hydratedOverdue = hydratedAll.filter(
+      (req) =>
+        (req.status === LoanRequestStatus.DIVERIFIKASI_TU ||
+          req.status === LoanRequestStatus.DIPROSES_BAUM) &&
+        req.melewatiBatasWaktuTunggu,
+    );
 
     const saranaSedangDipakai = hydratedActive.map((req) => ({
       loanRequestId: req.id,
@@ -442,10 +437,12 @@ export class DashboardService {
 
     const detailsByRequest = new Map<string, LoanRequestItem[]>();
     for (const detail of details) {
-      detailsByRequest.set(detail.loanRequestId, [
-        ...(detailsByRequest.get(detail.loanRequestId) ?? []),
-        detail,
-      ]);
+      const existing = detailsByRequest.get(detail.loanRequestId);
+      if (existing) {
+        existing.push(detail);
+      } else {
+        detailsByRequest.set(detail.loanRequestId, [detail]);
+      }
     }
     const roomsById = new Map(roomRows.map((room) => [room.id, room]));
     const labsById = new Map(labRows.map((lab) => [lab.id, lab]));

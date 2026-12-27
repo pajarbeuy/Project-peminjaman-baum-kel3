@@ -86,7 +86,13 @@ POST /auth/logout
 GET /users/me
 ```
 
-`/auth/refresh` menggunakan refresh token sebagai Bearer token. `/auth/logout` dan `/users/me` menggunakan access token.
+`/auth/refresh` menggunakan refresh token sebagai Bearer token (berstatus `@Public()` sehingga tidak tertahan global `JwtAuthGuard`, menerapkan rotasi refresh token dengan pre-hash SHA-256). `/auth/logout` dan `/users/me` menggunakan access token.
+
+> **Sesi idle 10 menit & polling otomatis (`x-background-poll: true`):**
+> - Backend menerapkan *sliding idle session timeout* default **10 menit** (`SESSION_IDLE_MINUTES`) berbasis `users.lastActivityAt`.
+> - Request interaksi pengguna memperbarui timer idle, sedangkan polling otomatis di latar belakang **wajib** menyertakan header `x-background-poll: true` agar polling tidak memperpanjang sesi idle.
+> - Setelah `POST /auth/logout` atau idle > 10 menit, baik `accessToken` maupun `refreshToken` langsung mengembalikan HTTP `401`.
+> - Endpoint `POST /auth/login`, `POST /auth/register`, dan `POST /auth/refresh` dilindungi rate limiting server-side (`AUTH_RATE_LIMIT_MAX` / `AUTH_RATE_LIMIT_WINDOW_MS`, default 10 req/60 detik per IP). Saat terlampaui, backend mengembalikan HTTP `429 Too Many Requests` beserta header `Retry-After` (detik).
 
 ## Master data
 
@@ -483,11 +489,15 @@ Mengembalikan ringkasan dashboard sesuai role dan cakupan akses pengguna pada to
   - `ringkasanStatus`: jumlah pengajuan pasca-verifikasi TU per status.
   - `pengajuanDikeluarkan`: daftar pengajuan `DIKELUARKAN` lengkap dengan `peminjam`, `ruang`/`laboratorium`, dan `barang`.
   - `saranaSedangDipakai`: ruang/laboratorium pada pengajuan `DISETUJUI` dan `DIKELUARKAN`.
+  - `ruangSedangDipakai`: subset `saranaSedangDipakai` khusus peminjaman ruang (`ruang !== null`).
+  - `labSedangDipakai`: subset `saranaSedangDipakai` khusus peminjaman laboratorium (`laboratorium !== null`).
+  - `pengajuanMelewatiBatasWaktu` dan `jumlahMelewatiBatasWaktu`: pengajuan berstatus menunggu (`DIVERIFIKASI_TU`, `DIPROSES_BAUM`) yang melewati batas waktu tunggu `LOAN_WAIT_SLA_HOURS` (default `24` jam).
   - `barangSedangDipinjam`: agregasi total unit yang sedang dipinjam per barang dari seluruh pengajuan `DIKELUARKAN`.
   - `ringkasanStok`: total jenis barang, total unit stok/dipinjam/tersedia, jumlah barang stok habis, dan `stokTerbaru`.
   - Khusus `KABIRO`, menyertakan `notifikasiBelumDiketahui`.
-- **`TU` (`BR-03`):** `fakultas`, `menungguVerifikasiTu`, `ringkasanStatus`, dan `pengajuanDikeluarkan` khusus fakultas asal akun TU (`403` jika akun TU tidak memiliki fakultas valid).
+- **`TU` (`BR-03`):** `fakultas`, `menungguVerifikasiTu`, `pengajuanMelewatiBatasWaktu`, `jumlahMelewatiBatasWaktu`, `ringkasanStatus`, dan `pengajuanDikeluarkan` khusus fakultas asal akun TU (`403` jika akun TU tidak memiliki fakultas valid).
 - **`MAHASISWA`:** `ringkasanStatus` dan `pengajuanAktif` khusus milik pengguna sendiri.
+- Setiap item pengajuan terhidrasi pada `loan-requests` dan `dashboard` menyertakan field SLA: `melewatiBatasWaktuTunggu` (`boolean`), `durasiMenungguJam` (`number`), dan `batasWaktuTungguJam` (`number`).
 
 #### Dukungan polling ringan (ETag & `304 Not Modified`)
 - Respons `200` pada `GET /dashboard` menyertakan field `generatedAt` (ISO timestamp server), header `Cache-Control: private, no-cache`, dan header `ETag` (sudah diekspos lewat CORS `exposedHeaders: ['ETag']`).
@@ -549,15 +559,41 @@ Query filter opsional:
 }
 ```
 
+## Ketersediaan laboratorium
+
+```http
+GET /labs?date=2026-12-30
+GET /labs/availability?date=2026-12-30
+```
+
+Mengembalikan daftar laboratorium aktif beserta field `status` (`'Tersedia'` atau `'Sedang Digunakan'` pada tanggal tersebut). Format tanggal harus `YYYY-MM-DD`.
+
+## Manajemen akun TU oleh BAUM
+
+Seluruh endpoint di bawah ini dilindungi `JwtAuthGuard` + `RolesGuard` khusus **`BAUM_STAFF`** dan **`KABAG_UMUM`** (`403` untuk `MAHASISWA`, `TU`, dan `KABIRO`):
+
+```http
+GET /users/tu?fakultasId=UUID_FAKULTAS&isActive=true
+GET /users/tu/{id}
+POST /users/tu
+PATCH /users/tu/{id}
+PATCH /users/tu/{id}/status
+```
+
+- `POST /users/tu`: membuat akun `Role.TU` baru (`email`, `password` minimal 8 karakter huruf & angka, `namaLengkap`, `fakultasId` valid). Mengembalikan ringkasan akun beserta objek `fakultas` tanpa `password` / `hashedRefreshToken`.
+- `PATCH /users/tu/{id}`: mengubah `namaLengkap`, memindahkan/menetapkan `fakultasId`, reset `password` opsional, atau mengubah `isActive`.
+- `PATCH /users/tu/{id}/status`: mengaktifkan/menonaktifkan akun TU (`{ "isActive": false }`); saat dinonaktifkan, `hashedRefreshToken` dibersihkan sehingga sesi aktif langsung berhenti.
+
 ## HTTP error yang perlu ditangani frontend
 
 | Status | Arti umum |
 |---|---|
-| 400 | Body tidak valid, H-7 gagal, dokumen belum lengkap, atau format file tidak didukung |
-| 401 | Token tidak ada/tidak valid |
+| 400 | Body tidak valid, H-7 gagal, dokumen belum lengkap, atau format file/signature tidak didukung |
+| 401 | Token tidak ada/tidak valid atau sesi idle > 10 menit / sudah logout |
 | 403 | Role tidak memiliki izin |
 | 404 | Data atau pengajuan tidak ditemukan |
 | 409 | Email/kode duplikat, stok tidak cukup, jadwal bentrok, atau transisi status tidak valid |
+| 429 | Rate limit endpoint autentikasi terlampaui (gunakan header `Retry-After`) |
 
 Frontend sebaiknya menampilkan `message` dari response sebagai pesan error kepada pengguna.
 
