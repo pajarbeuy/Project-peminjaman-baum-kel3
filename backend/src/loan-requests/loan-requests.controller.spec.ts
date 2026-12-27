@@ -46,6 +46,7 @@ describe('LoanRequestsController QA-2026-01 (HTTP contract)', () => {
   let app: INestApplication<App>;
   let service: {
     findTuFacultyRequests: jest.Mock;
+    findBaumRequests: jest.Mock;
     decideByTu: jest.Mock;
     decideByBaum: jest.Mock;
     handover: jest.Mock;
@@ -58,6 +59,7 @@ describe('LoanRequestsController QA-2026-01 (HTTP contract)', () => {
   beforeAll(async () => {
     service = {
       findTuFacultyRequests: jest.fn(),
+      findBaumRequests: jest.fn(),
       decideByTu: jest.fn(),
       decideByBaum: jest.fn(),
       handover: jest.fn(),
@@ -165,5 +167,36 @@ describe('LoanRequestsController QA-2026-01 (HTTP contract)', () => {
       Role.KABAG_UMUM,
       'approve',
     );
+  });
+
+  // ── CR-27-01: GET /baum menerima query pagination dengan ValidationPipe ────
+  it('GET /api/v1/loan-requests/baum menerima status, page, dan limit valid melalui ValidationPipe', async () => {
+    service.findBaumRequests.mockResolvedValueOnce([]);
+
+    const res = await request(app.getHttpServer())
+      .get('/api/v1/loan-requests/baum?status=DIVERIFIKASI_TU&page=1&limit=10')
+      .set('x-test-role', Role.BAUM_STAFF)
+      .expect(200);
+
+    expect(res.body).toEqual([]);
+    expect(service.findBaumRequests).toHaveBeenCalledWith(
+      LoanRequestStatus.DIVERIFIKASI_TU,
+      1,
+      10,
+    );
+  });
+
+  it('GET /api/v1/loan-requests/baum menolak parameter pagination tidak valid atau query asing dengan 400', async () => {
+    for (const invalidQuery of [
+      '?page=0',
+      '?limit=101',
+      '?unexpectedParam=1',
+    ]) {
+      await request(app.getHttpServer())
+        .get(`/api/v1/loan-requests/baum${invalidQuery}`)
+        .set('x-test-role', Role.BAUM_STAFF)
+        .expect(400);
+    }
+    expect(service.findBaumRequests).not.toHaveBeenCalled();
   });
 });

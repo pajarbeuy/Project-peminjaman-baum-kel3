@@ -31,9 +31,9 @@
 **Hasil yang diharapkan:** Hanya `KABAG_UMUM` yang dapat menyetujui atau menolak keputusan akhir. BAUM Staff seharusnya hanya menjalankan pemeriksaan dan proses sesuai kewenangannya.
 
 **Bukti kode:**
-- [loanApproval.ts](../frontend/src/utils/loanApproval.ts#L288) memasukkan `BAUM_STAFF` ke aksi persetujuan.
-- [loan-requests.controller.ts](../backend/src/loan-requests/loan-requests.controller.ts#L407) memasang route persetujuan; [baris 409](../backend/src/loan-requests/loan-requests.controller.ts#L409) memasukkan `BAUM_STAFF` dalam role yang diizinkan.
-- Aturan kewenangan: [business_rules.md](../.agents/rules/business_rules.md).
+- [loanApproval.ts](../../frontend/src/utils/loanApproval.ts#L288) memasukkan `BAUM_STAFF` ke aksi persetujuan.
+- [loan-requests.controller.ts](../../backend/src/loan-requests/loan-requests.controller.ts#L407) memasang route persetujuan; [baris 409](../../backend/src/loan-requests/loan-requests.controller.ts#L409) memasukkan `BAUM_STAFF` dalam role yang diizinkan.
+- Aturan kewenangan: [business_rules.md](../../.agents/rules/business_rules.md).
 
 **Batas verifikasi:** Tombol tidak ditekan sebagai BAUM Staff agar pengajuan QA tidak disetujui oleh role yang salah. Izin tersebut terlihat di UI dan ditegaskan oleh dekorator backend.
 
@@ -51,9 +51,9 @@
 **Hasil yang diharapkan:** Sebelum access token kedaluwarsa, frontend menggunakan refresh token untuk mendapatkan pasangan token baru; jika refresh gagal, pengguna diberi arahan login ulang secara konsisten dan tidak terus menerima request 401.
 
 **Bukti kode:**
-- [auth.service.ts](../backend/src/auth/auth.service.ts#L160) menetapkan masa berlaku access token `10m`.
-- [api.ts](../frontend/src/services/api.ts#L99) mengambil access token untuk request; tidak ada pemanggilan endpoint refresh di frontend.
-- Endpoint refresh backend tersedia di [auth.controller.ts](../backend/src/auth/auth.controller.ts#L103).
+- [auth.service.ts](../../backend/src/auth/auth.service.ts#L160) menetapkan masa berlaku access token `10m`.
+- [api.ts](../../frontend/src/services/api.ts#L99) mengambil access token untuk request; tidak ada pemanggilan endpoint refresh di frontend.
+- Endpoint refresh backend tersedia di [auth.controller.ts](../../backend/src/auth/auth.controller.ts#L103).
 
 **Batas verifikasi:** Respons 401 teramati dalam sesi yang berjalan lama, tetapi timer kedaluwarsa tepat 10 menit belum diuji dengan pengukuran terkontrol. Karena itu, hubungan sebab-akibat dengan expiry token dinilai sangat mungkin dan perlu dikonfirmasi lewat pengujian terjadwal.
 
@@ -71,8 +71,8 @@
 **Hasil yang diharapkan:** Keterangan checklist menggambarkan status kemampuan backend saat ini dan mengarahkan staf ke cara memperoleh surat yang benar.
 
 **Bukti kode:**
-- Pesan lama berada di [HandoverPanel.tsx](../frontend/src/components/HandoverPanel.tsx#L754).
-- Endpoint PDF tersedia di [loan-requests.controller.ts](../backend/src/loan-requests/loan-requests.controller.ts#L454).
+- Pesan lama berada di [HandoverPanel.tsx](../../frontend/src/components/HandoverPanel.tsx#L754).
+- Endpoint PDF tersedia di [loan-requests.controller.ts](../../backend/src/loan-requests/loan-requests.controller.ts#L454).
 
 ## Ringkasan Skenario Uji
 

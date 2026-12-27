@@ -8,8 +8,8 @@
 - **Lingkungan uji:** Database MySQL uji terisolasi `peminjaman_ukri_uat_tmp` (14 migration dijalankan dari awal, data uji non-PII sementara, lalu seluruh database uji & berkas sementara dibersihkan setelah pengujian).
 - **Dokumen acuan:**
   - `SRS_UKRI_Kelompok3_Versi_2.0_Revisi.docx` (**UAT 36** / `FR-33`, `FR-35`)
-  - [Keputusan_Sprint_4_Polling.md](./Keputusan_Sprint_4_Polling.md)
-  - [Catatan_Teknis_K01_K02_Stok_dan_Status.md](./Catatan_Teknis_K01_K02_Stok_dan_Status.md)
+  - [Keputusan_Sprint_4_Polling.md](../03-arsitektur-dan-api/Keputusan_Sprint_4_Polling.md)
+  - [Catatan_Teknis_K01_K02_Stok_dan_Status.md](../03-arsitektur-dan-api/Catatan_Teknis_K01_K02_Stok_dan_Status.md)
 
 ---
 

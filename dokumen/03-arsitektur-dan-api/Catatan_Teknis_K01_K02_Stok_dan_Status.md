@@ -6,9 +6,9 @@
 - **Branch aktif:** `fitur_ketersediaan_dan_pengajuan_barang`
 - **Cakupan:** Backend NestJS + TypeORM + MySQL (`backend/src/`)
 - **Sumber kanonik:**
-  - [business_rules.md](../.agents/business_rules.md) (`BR-03`, `BR-04`, `BR-05`, `BR-06`, `BR-09`, `BR-11`, `FR-31`)
-  - [database_rules.md](../.agents/database_rules.md)
-  - [backend_rules.md](../.agents/rules/backend_rules.md)
+  - [business_rules.md](../../.agents/business_rules.md) (`BR-03`, `BR-04`, `BR-05`, `BR-06`, `BR-09`, `BR-11`, `FR-31`)
+  - [database_rules.md](../../.agents/database_rules.md)
+  - [backend_rules.md](../../.agents/rules/backend_rules.md)
   - [API_Backend_Untuk_Frontend.md](./API_Backend_Untuk_Frontend.md)
 
 > **Catatan keterlacakan sumber:** Kode literal `K-01` dan `K-02` tidak ditemukan pada berkas `.md`, `backend/src/`, maupun berkas `.docx` yang dapat dibaca di `dokumen/` (`Project_Plan.docx` gagal dibuka karena *Central Directory corrupt*). Pemetaan dalam catatan teknis ini mengikuti instruksi tugas (*"kapan stok berubah, urutan status"*) serta aturan kanonik `BR-06`/`FR-31` dan alur status pada `business_rules.md`. Jika rumusan resmi K-01/K-02 dari dokumen PM memiliki ketentuan tambahan, dokumen ini wajib disinkronkan.
@@ -47,7 +47,7 @@ Persetujuan (`DISETUJUI`) **bukan** bukti barang fisik sudah keluar, sehingga ti
   - `moveStock()` memeriksa keberadaan baris `stock_movements` untuk kombinasi `(loanRequestId, itemId, jenis)` sehingga serah-terima atau pengembalian ganda ditolak `409 ConflictException`.
 
 ### Temuan teknis pada kalkulasi `findAvailability(date)`
-Di [items.service.ts](../backend/src/items/items.service.ts#L21-L24), query `GET /api/v1/items/availability?date=YYYY-MM-DD` menghitung:
+Di [items.service.ts](../../backend/src/items/items.service.ts#L21-L24), query `GET /api/v1/items/availability?date=YYYY-MM-DD` menghitung:
 - `jumlahTerpakai` = total `loan_request_items.jumlah` dari pengajuan aktif berstatus `'DIAJUKAN','DIVERIFIKASI_TU','DIPROSES_BAUM','DISETUJUI','DIKELUARKAN'` yang tanggalnya mencakup `date`, lalu
 - `stokTersedia = row.totalStok - Number(row.jumlahDipinjam) - Number(row.jumlahTerpakai)`.
 
@@ -58,7 +58,7 @@ Di [items.service.ts](../backend/src/items/items.service.ts#L21-L24), query `GET
 ## 2. Keputusan K-02 — Urutan Status (State Machine) & Otorisasi Transisi
 
 ### Daftar status resmi
-Didefinisikan dalam enum `LoanRequestStatus` di [loan-request-status.enum.ts](../backend/src/common/enums/loan-request-status.enum.ts):
+Didefinisikan dalam enum `LoanRequestStatus` di [loan-request-status.enum.ts](../../backend/src/common/enums/loan-request-status.enum.ts):
 
 `DRAFT` · `DIAJUKAN` · `DIVERIFIKASI_TU` · `DIPROSES_BAUM` · `DISETUJUI` · `DIKELUARKAN` · `SELESAI` · `DITOLAK`
 

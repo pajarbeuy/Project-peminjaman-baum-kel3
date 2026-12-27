@@ -152,7 +152,7 @@ jobs:
               -e JWT_SECRET=${{ secrets.JWT_SECRET }} \
               -e JWT_REFRESH_SECRET=${{ secrets.JWT_REFRESH_SECRET }} \
               ${{ secrets.REGISTRY_URL }}/baum-backend:${{ needs.determine-env.outputs.environment }}-latest \
-              npm run migration:run
+              npm run migration:run:prod
 
             # Restart services dengan docker compose
             export BACKEND_IMAGE=${{ secrets.REGISTRY_URL }}/baum-backend:${{ needs.determine-env.outputs.environment }}-latest
