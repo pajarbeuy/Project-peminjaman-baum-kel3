@@ -29,10 +29,7 @@ import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import type { UploadedDocumentFile } from '../common/interfaces/uploaded-file.interface';
 import { CreateLoanRequestDto } from './dto/create-loan-request.dto';
 import { UpdateLoanRequestDto } from './dto/update-loan-request.dto';
-import {
-  BAUM_VISIBLE_STATUSES,
-  ListBaumLoanRequestsQueryDto,
-} from './dto/list-baum-loan-requests-query.dto';
+import { ListBaumLoanRequestsQueryDto } from './dto/list-baum-loan-requests-query.dto';
 import { LoanRequestsService } from './loan-requests.service';
 import { RejectLoanRequestDto } from './dto/reject-loan-request.dto';
 import { TuDecisionDto } from './dto/tu-decision.dto';
@@ -205,30 +202,19 @@ export class LoanRequestsController {
   @ApiOperation({
     summary: 'Daftar pengajuan yang telah diverifikasi TU untuk BAUM/Kabag/Kabiro',
   })
-  @ApiQuery({
-    name: 'status',
-    required: false,
-    enum: BAUM_VISIBLE_STATUSES,
-  })
-  @ApiQuery({ name: 'page', required: false, example: 1, description: 'Nomor halaman opsional (>= 1)' })
-  @ApiQuery({ name: 'limit', required: false, example: 20, description: 'Jumlah item per halaman opsional (1-100)' })
   @ApiResponse({
     status: 200,
     description: 'Daftar pengajuan pasca-verifikasi TU.',
     schema: { example: [{ ...HYDRATED_REPORT_EXAMPLE, status: 'DIVERIFIKASI_TU' }] },
   })
-  @ApiResponse(apiErrorExample(400, 'Bad Request', 'Filter status tidak valid untuk antrean BAUM.', 'Query status tidak valid.'))
+  @ApiResponse(apiErrorExample(400, 'Bad Request', 'Filter status tidak valid untuk antrean BAUM.', 'Query status atau parameter pagination tidak valid.'))
   @ApiResponse(apiErrorExample(401, 'Unauthorized', 'Unauthorized', 'Belum terautentikasi.'))
   @ApiResponse(apiErrorExample(403, 'Forbidden', 'Anda tidak memiliki akses untuk melakukan tindakan ini.', 'Hanya untuk BAUM_STAFF, KABAG_UMUM, atau KABIRO.'))
-  findBaumRequests(
-    @Query() query: ListBaumLoanRequestsQueryDto,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
+  findBaumRequests(@Query() query: ListBaumLoanRequestsQueryDto) {
     return this.service.findBaumRequests(
       query.status,
-      page !== undefined ? Number(page) : undefined,
-      limit !== undefined ? Number(limit) : undefined,
+      query.page,
+      query.limit,
     );
   }
 

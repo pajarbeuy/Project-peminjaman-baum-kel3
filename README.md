@@ -84,7 +84,7 @@ docker compose --env-file .env.docker up -d --build
 3. Jalankan migrasi database secara eksplisit setelah `mysql` berstatus healthy:
 
 ```powershell
-docker compose --env-file .env.docker exec backend node_modules/.bin/tsx node_modules/typeorm/cli.js migration:run -d data-source.ts
+docker compose --env-file .env.docker exec backend npm run migration:run:prod
 ```
 
 Layanan backend tersedia di `http://localhost:3000/api/v1` dan frontend di `http://localhost:8080` (sesuai `FRONTEND_PORT` di `.env.docker`). Data MySQL dan dokumen privat disimpan pada named volumes (`mysql_data` dan `backend_private_storage`).
