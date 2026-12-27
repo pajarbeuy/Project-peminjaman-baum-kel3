@@ -66,3 +66,25 @@ Untuk menghentikan server, tekan `Ctrl+C` di terminal masing-masing.
 ## Catatan keamanan
 
 Gunakan hanya kredensial dan secret lokal. Jangan menyalin isi `.env` ke dokumentasi, chat, atau repository. Jangan gunakan server pengembangan ini sebagai deployment produksi.
+
+## Menjalankan dengan Docker Compose (dev / staging)
+
+1. Salin `.env.docker.example` menjadi `.env.docker`, lalu ganti seluruh placeholder password dan secret JWT:
+
+```powershell
+Copy-Item .env.docker.example .env.docker
+```
+
+2. Jalankan seluruh layanan (`mysql`, `backend`, dan `frontend`):
+
+```powershell
+docker compose --env-file .env.docker up -d --build
+```
+
+3. Jalankan migrasi database secara eksplisit setelah `mysql` berstatus healthy:
+
+```powershell
+docker compose --env-file .env.docker exec backend node_modules/.bin/tsx node_modules/typeorm/cli.js migration:run -d data-source.ts
+```
+
+Layanan backend tersedia di `http://localhost:3000/api/v1` dan frontend di `http://localhost:8080` (sesuai `FRONTEND_PORT` di `.env.docker`). Data MySQL dan dokumen privat disimpan pada named volumes (`mysql_data` dan `backend_private_storage`).
