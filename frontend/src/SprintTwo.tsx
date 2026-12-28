@@ -1,7 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { ApiError, apiRequest } from './services/api'
+import { ApiError, apiRequest, buildBackgroundPollHeaders } from './services/api'
 import {
   createClientRateLimiter,
+  getMinEligibleLoanDateWib,
+  isValidIsoDate,
+  normalizeStockAvailability,
   sanitizeSingleLineInput,
   sanitizeTextInput,
   validateLoanFormInput,
@@ -20,25 +23,27 @@ const DashboardPanel = lazy(() => import('./components/DashboardPanel'))
 const NotificationCenter = lazy(() => import('./components/NotificationCenter'))
 const TuAccountsPanel = lazy(() => import('./components/TuAccountsPanel'))
 const DailyFindingsPanel = lazy(() => import('./components/DailyFindingsPanel'))
+const AuditLogPanel = lazy(() => import('./components/AuditLogPanel'))
 import { canManageTuAccounts } from './utils/tuAccounts'
 import { canAccessDailyFindings } from './utils/dailyFindings'
-import { getApprovalNavLabel, isStaffReviewerRole } from './utils/loanApproval'
+import { canAccessAuditLog } from './utils/auditLog'
+import {
+  getApprovalNavLabel,
+  isStaffReviewerRole,
+  sanitizeLoanDocumentMeta,
+} from './utils/loanApproval'
 import { canAccessHandover } from './utils/handover'
 import { canAccessReturnPage } from './utils/returnInspection'
 import { canViewDashboard } from './utils/dashboard'
 import {
+  NOTIFICATION_ENDPOINTS,
   NOTIFICATION_POLL_INTERVAL_MS,
-  createManualStatusNotification,
-  detectNotificationChanges,
-  getNotificationListEndpoint,
-  getNotificationUserKey,
-  loadNotificationStore,
-  saveNotificationStore,
+  buildNotificationsListEndpoint,
+  mapBackendNotification,
+  type BackendNotificationRecord,
   type ManualStatusTransitionPayload,
   type NotificationItem,
-  type NotificationResourceLookup,
-  type NotificationSourceLoan,
-  type NotificationStore,
+  type UnreadCountResponse,
 } from './utils/notifications'
 import type { StudentLoanRequest } from './utils/studentLoanHistory'
 import './SprintTwo.css'
@@ -49,9 +54,9 @@ type Program = { id: string; nama: string; fakultasId: string }
 type RoomStatus = 'Tersedia' | 'Tidak Tersedia' | 'Sedang Digunakan'
 type Room = { id: string; kode: string; lantai: number; nomor: number; isActive?: boolean; status?: string }
 type Lab = { id: string; kode: string; nama: string; pengelola: string | null }
-type Item = { id: string; kode: string; nama: string; kategori: string; totalStok: number; jumlahDipinjam: number; stokTersedia: number; isActive?: boolean }
+type Item = { id: string; kode: string; nama: string; kategori: string; totalStok: number; jumlahDipinjam: number; jumlahTerpakai?: number; stokTersedia: number; isActive?: boolean }
 type Loan = { id: string; status: string }
-type Page = 'dashboard' | 'notifications' | 'tu-accounts' | 'daily-findings' | 'master' | 'availability' | 'booking' | 'history' | 'edit-loan' | 'approval-letter' | 'approvals' | 'handover' | 'return'
+type Page = 'dashboard' | 'notifications' | 'audit-log' | 'tu-accounts' | 'daily-findings' | 'master' | 'availability' | 'booking' | 'history' | 'edit-loan' | 'approval-letter' | 'approvals' | 'handover' | 'return'
 type ResourceState<T> = { data: T[]; loading: boolean; error: string }
 type DocumentKind = 'SURAT_BIDANG_3' | 'KTM' | 'BIODATA_ORMAWA'
 
@@ -177,9 +182,11 @@ function Availability({ onProceedToBooking }: { onProceedToBooking?: (roomId: st
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null)
   const [selectionNotice, setSelectionNotice] = useState<{ message: string; isError: boolean } | null>(null)
 
-  const rooms = useResource<Room>(date ? `/rooms?date=${encodeURIComponent(date)}` : '/rooms', refreshKey)
+  const hasDateFilter = date.trim().length > 0
+  const dateIsValid = !hasDateFilter || isValidIsoDate(date)
+  const rooms = useResource<Room>(hasDateFilter && dateIsValid ? `/rooms?date=${encodeURIComponent(date)}` : '/rooms', refreshKey)
   const labs = useResource<Lab>('/labs', refreshKey)
-  const items = useResource<Item>(date ? `/items/availability?date=${encodeURIComponent(date)}` : '/items', refreshKey)
+  const items = useResource<Item>(hasDateFilter && dateIsValid ? `/items/availability?date=${encodeURIComponent(date)}` : '/items', refreshKey)
 
   // Buat daftar lantai gedung secara dinamis berdasarkan data ruang di sistem
   const floors = useMemo(() => {
@@ -248,6 +255,11 @@ function Availability({ onProceedToBooking }: { onProceedToBooking?: (roomId: st
         Tanggal peminjaman
         <input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
       </label>
+      {!dateIsValid && (
+        <div className="st-form-error" role="alert">
+          Format tanggal tidak valid. Gunakan format YYYY-MM-DD yang benar.
+        </div>
+      )}
 
       <div className="st-section">
         <h2>Ruang kelas</h2>
@@ -425,33 +437,62 @@ function Availability({ onProceedToBooking }: { onProceedToBooking?: (roomId: st
       </div>
 
       <div className="st-section">
-        <h2>Stok barang {date && <small>pada {date}</small>}</h2>
+        <h2>Stok barang {hasDateFilter && dateIsValid && <small>pada {date}</small>}</h2>
         <StateMessage state={items} retry={() => setRefreshKey((key) => key + 1)} />
         {items.data.length > 0 && (
-          <div className="st-table-wrap">
-            <table className="st-table">
-              <thead>
-                <tr>
-                  <th>Barang</th>
-                  <th>Kategori</th>
-                  <th>Stok tersedia</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.data.map((item) => (
-                  <tr key={item.id}>
-                    <td>{item.nama}</td>
-                    <td>{item.kategori}</td>
-                    <td>
-                      <span className={item.stokTersedia > 0 ? 'st-stock-ok' : 'st-stock-empty'}>
-                        {item.stokTersedia}
-                      </span>
-                    </td>
+          <>
+            <div className="st-table-wrap">
+              <table className="st-table">
+                <thead>
+                  <tr>
+                    <th>Barang</th>
+                    <th>Kategori</th>
+                    <th>Total stok</th>
+                    <th>Dipinjam (keluar)</th>
+                    {hasDateFilter && dateIsValid && <th>Reservasi tanggal</th>}
+                    <th>Stok tersedia</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {items.data.map((item) => {
+                    const stock = normalizeStockAvailability(item)
+                    return (
+                      <tr key={item.id}>
+                        <td>{item.nama}</td>
+                        <td>{item.kategori}</td>
+                        <td>{stock.totalStok}</td>
+                        <td>{stock.jumlahDipinjam}</td>
+                        {hasDateFilter && dateIsValid && (
+                          <td>{item.jumlahTerpakai !== undefined ? stock.jumlahTerpakai : '—'}</td>
+                        )}
+                        <td>
+                          <span className={stock.stokTersedia > 0 ? 'st-stock-ok' : 'st-stock-empty'}>
+                            {stock.stokTersedia}
+                          </span>
+                          {stock.isInconsistent && (
+                            <span
+                              className="st-loan-badge is-warning"
+                              style={{ marginLeft: '0.5rem' }}
+                              title="Data stok dari server perlu direkonsiliasi"
+                            >
+                              <span aria-hidden="true">!</span>
+                              <span>Perlu cek stok</span>
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="st-note">
+              <strong>Dipinjam (keluar)</strong> adalah barang fisik yang sudah melalui serah-terima
+              (<code>DIKELUARKAN</code>). <strong>Reservasi tanggal</strong> adalah jumlah pada
+              pengajuan aktif (<code>DIAJUKAN</code> hingga <code>DISETUJUI</code>) yang belum
+              diserahkan.
+            </p>
+          </>
         )}
       </div>
     </section>
@@ -486,8 +527,7 @@ function NewLoan({
   const [cooldownSeconds, setCooldownSeconds] = useState(0)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState<Loan | null>(null)
-  const eligibleDate = new Date(); eligibleDate.setDate(eligibleDate.getDate() + 7)
-  const minDate = `${eligibleDate.getFullYear()}-${String(eligibleDate.getMonth() + 1).padStart(2, '0')}-${String(eligibleDate.getDate()).padStart(2, '0')}`
+  const minDate = useMemo(() => getMinEligibleLoanDateWib(7), [])
   const isStudent = user.role === 'MAHASISWA'
   const requiredKinds: DocumentKind[] = isStudent ? ['SURAT_BIDANG_3', 'KTM', 'BIODATA_ORMAWA'] : ['SURAT_BIDANG_3', 'BIODATA_ORMAWA']
   const lookup = new Map(items.data.map((item) => [item.id, item]))
@@ -524,8 +564,12 @@ function NewLoan({
     setError('')
     setDocuments((current) => ({ ...current, [kind]: file }))
   }
-  const validDate = date >= minDate
-  const lineError = itemLines.some((line) => !line.itemId || !Number.isInteger(line.jumlah) || line.jumlah < 1 || line.jumlah > (lookup.get(line.itemId)?.stokTersedia ?? 0))
+  const validDate = isValidIsoDate(date) && date >= minDate
+  const lineError = itemLines.some((line) => {
+    const matched = lookup.get(line.itemId)
+    const available = matched ? normalizeStockAvailability(matched).stokTersedia : 0
+    return !line.itemId || !Number.isInteger(line.jumlah) || line.jumlah < 1 || line.jumlah > available
+  })
   const docsMissing = requiredKinds.some((kind) => !documents[kind] && !uploaded.includes(kind))
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -590,7 +634,9 @@ function NewLoan({
         if (!file || uploaded.includes(kind)) continue
         const body = new FormData(); body.append('jenis', kind); body.append('file', file)
         setUploadingDocument(kind)
-        await apiRequest(`/loan-requests/${currentId}/documents`, { method: 'POST', body })
+        const uploadResponse = await apiRequest<unknown>(`/loan-requests/${currentId}/documents`, { method: 'POST', body })
+        // Buang field internal server seperti storagePath dari respons unggah dokumen.
+        void sanitizeLoanDocumentMeta(uploadResponse)
         setUploaded((current) => [...current, kind])
         setUploadingDocument(null)
       }
@@ -676,7 +722,7 @@ function NewLoan({
                 value={date}
                 onChange={(event) => setDate(event.target.value)}
               />
-              <span className="st-field-hint">Minimal H-7: {minDate}</span>
+              <span className="st-field-hint">Minimal H-7 (WIB): {minDate}</span>
             </div>
             <div className="st-field">
               <label htmlFor="durasi-hari">Durasi (hari)</label>
@@ -885,14 +931,27 @@ function NewLoan({
                       id={`barang-qty-${index}`}
                       type="number"
                       min="1"
-                      max={item?.stokTersedia ?? undefined}
+                      max={item ? normalizeStockAvailability(item).stokTersedia : undefined}
                       step="1"
                       required
                       value={line.jumlah}
                       onChange={(event) => setLine(index, { jumlah: Number(event.target.value) })}
                     />
                     <span className="st-field-hint">
-                      Stok tersedia: <strong className={item && item.stokTersedia > 0 ? 'st-stock-ok' : 'st-stock-empty'}>{item?.stokTersedia ?? '—'}</strong>
+                      {(() => {
+                        const safeStock = item ? normalizeStockAvailability(item) : null
+                        return (
+                          <>
+                            Stok tersedia:{' '}
+                            <strong className={safeStock && safeStock.stokTersedia > 0 ? 'st-stock-ok' : 'st-stock-empty'}>
+                              {safeStock ? safeStock.stokTersedia : '—'}
+                            </strong>
+                            {safeStock?.isInconsistent && (
+                              <span> (data stok perlu dicek)</span>
+                            )}
+                          </>
+                        )
+                      })()}
                     </span>
                   </div>
 
@@ -1045,6 +1104,7 @@ function NewLoan({
 const PAGE_TITLES: Record<Page, string> = {
   dashboard: 'Dashboard',
   notifications: 'Notifikasi',
+  'audit-log': 'Audit log',
   'tu-accounts': 'Akun TU',
   'daily-findings': 'Temuan harian',
   master: 'Data master',
@@ -1065,23 +1125,20 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
   const canManageReturn = canAccessReturnPage(user.role)
   const canManageTu = canManageTuAccounts(user.role)
   const canViewFindings = canAccessDailyFindings(user.role)
+  const canViewAudit = canAccessAuditLog(user.role)
   const canSeeDashboard = canViewDashboard(user.role)
   const fallbackPage: Page = canSeeDashboard ? 'dashboard' : 'master'
-  const notifUserKey = useMemo(
-    () => getNotificationUserKey(user.namaLengkap, user.role),
-    [user.namaLengkap, user.role],
-  )
   const [page, setPage] = useState<Page>(() => fallbackPage)
   const [studentUnreadNotifications, setStudentUnreadNotifications] = useState(0)
-  const [notificationStore, setNotificationStore] = useState<NotificationStore>(() =>
-    loadNotificationStore(notifUserKey),
-  )
+  const [notifItems, setNotifItems] = useState<NotificationItem[]>([])
+  const [unreadCount, setUnreadCount] = useState(0)
   const [notifLoading, setNotifLoading] = useState(false)
+  const [notifBusyId, setNotifBusyId] = useState<string | null>(null)
   const [notifError, setNotifError] = useState('')
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null)
   const [activeToasts, setActiveToasts] = useState<NotificationItem[]>([])
-  const notifStoreRef = useRef<NotificationStore>(notificationStore)
   const notifAbortRef = useRef<AbortController | null>(null)
+  const unreadAbortRef = useRef<AbortController | null>(null)
   const toastTimersRef = useRef<Map<string, number>>(new Map())
 
   const [preselectedRoomId, setPreselectedRoomId] = useState<string>('')
@@ -1090,10 +1147,6 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
     loan: StudentLoanRequest
     resourceLabel: string
   } | null>(null)
-
-  useEffect(() => {
-    notifStoreRef.current = notificationStore
-  }, [notificationStore])
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id)
@@ -1128,10 +1181,28 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
     const timers = toastTimersRef.current
     return () => {
       notifAbortRef.current?.abort()
+      unreadAbortRef.current?.abort()
       for (const timer of timers.values()) {
         window.clearTimeout(timer)
       }
       timers.clear()
+    }
+  }, [])
+
+  const refreshUnreadCount = useCallback(async (backgroundPoll = true) => {
+    unreadAbortRef.current?.abort()
+    const controller = new AbortController()
+    unreadAbortRef.current = controller
+    try {
+      const result = await apiRequest<UnreadCountResponse>(NOTIFICATION_ENDPOINTS.unreadCount, {
+        signal: controller.signal,
+        headers: buildBackgroundPollHeaders(backgroundPoll),
+      })
+      if (controller.signal.aborted || !result) return
+      setUnreadCount(Number(result.unreadCount) || 0)
+      setLastCheckedAt(result.checkedAt ?? new Date().toISOString())
+    } catch {
+      // Polling badge latar belakang tidak mengganggu tampilan utama.
     }
   }, [])
 
@@ -1145,45 +1216,21 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
         setNotifError('')
       }
       try {
-        const endpoint = getNotificationListEndpoint(user.role)
-        const [loans, rooms, labs] = await Promise.all([
-          apiRequest<NotificationSourceLoan[]>(endpoint, { signal: controller.signal }),
-          apiRequest<Room[]>('/rooms', { signal: controller.signal }).catch(() => [] as Room[]),
-          apiRequest<Lab[]>('/labs', { signal: controller.signal }).catch(() => [] as Lab[]),
-        ])
-        if (controller.signal.aborted) return
-        const lookup: NotificationResourceLookup = {
-          rooms: new Map(rooms.map((room) => [room.id, { kode: room.kode, lantai: room.lantai }])),
-          labs: new Map(labs.map((lab) => [lab.id, { nama: lab.nama, kode: lab.kode }])),
-        }
-        const currentStore = notifStoreRef.current
-        const nowIso = new Date().toISOString()
-        const { nextSnapshot, newEvents, mergedItems } = detectNotificationChanges({
-          loans,
-          role: user.role,
-          lookup,
-          previousSnapshot: currentStore.snapshot,
-          initialized: currentStore.initialized,
-          existingItems: currentStore.items,
-          nowIso,
-        })
-        const nextStore: NotificationStore = {
-          items: mergedItems,
-          snapshot: nextSnapshot,
-          initialized: true,
-        }
-        notifStoreRef.current = nextStore
-        setNotificationStore(nextStore)
-        saveNotificationStore(notifUserKey, nextStore)
-        setLastCheckedAt(nowIso)
-        setNotifError('')
-
-        const triggerEvents = newEvents.filter(
-          (entry) => entry.triggerType === 'STATUS_CHANGED' || entry.triggerType === 'NEW_REQUEST',
+        const rawList = await apiRequest<BackendNotificationRecord[]>(
+          buildNotificationsListEndpoint(),
+          {
+            signal: controller.signal,
+            headers: buildBackgroundPollHeaders(silent),
+          },
         )
-        if (triggerEvents.length > 0) {
-          enqueueToasts(triggerEvents)
-        }
+        if (controller.signal.aborted) return
+        const mapped = Array.isArray(rawList)
+          ? rawList.map((entry) => mapBackendNotification(entry, user.role))
+          : []
+        setNotifItems(mapped)
+        setUnreadCount(mapped.filter((item) => !item.read).length)
+        setLastCheckedAt(new Date().toISOString())
+        setNotifError('')
       } catch (error) {
         if (controller.signal.aborted) return
         if (!silent) {
@@ -1195,95 +1242,90 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
         }
       }
     },
-    [enqueueToasts, notifUserKey, user.role],
+    [user.role],
   )
 
   useEffect(() => {
-    void Promise.resolve().then(() => refreshNotifications(false))
+    void Promise.resolve().then(() => {
+      void refreshUnreadCount(true)
+      void refreshNotifications(true)
+    })
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refreshNotifications(true)
+        void refreshUnreadCount(true)
       }
     }, NOTIFICATION_POLL_INTERVAL_MS)
     return () => {
       window.clearInterval(interval)
       notifAbortRef.current?.abort()
+      unreadAbortRef.current?.abort()
     }
-  }, [refreshNotifications])
+  }, [refreshNotifications, refreshUnreadCount])
 
-  const handleManualStatusTransition = useCallback(
-    (payload: ManualStatusTransitionPayload) => {
-      const event = createManualStatusNotification(payload)
-      const currentStore = notifStoreRef.current
-      const nextStore: NotificationStore = {
-        items: [event, ...currentStore.items],
-        snapshot: {
-          ...currentStore.snapshot,
-          [payload.loanId]: {
-            status: payload.toStatus,
-            rejectionReason: payload.reason?.trim() || null,
-          },
-        },
-        initialized: true,
-      }
-      notifStoreRef.current = nextStore
-      setNotificationStore(nextStore)
-      saveNotificationStore(notifUserKey, nextStore)
-      enqueueToasts([event])
-    },
-    [enqueueToasts, notifUserKey],
-  )
+  const handleManualStatusTransition = useCallback(() => {
+    void refreshNotifications(false)
+    void refreshUnreadCount(false)
+    enqueueToasts([])
+  }, [enqueueToasts, refreshNotifications, refreshUnreadCount])
 
   const handleMarkNotificationRead = useCallback(
-    (id: string) => {
-      const currentStore = notifStoreRef.current
-      const nextItems = currentStore.items.map((item) =>
-        item.id === id ? { ...item, read: true } : item,
-      )
-      const nextStore: NotificationStore = { ...currentStore, items: nextItems }
-      notifStoreRef.current = nextStore
-      setNotificationStore(nextStore)
-      saveNotificationStore(notifUserKey, nextStore)
+    async (id: string) => {
+      setNotifBusyId(id)
+      setNotifError('')
+      try {
+        await apiRequest(NOTIFICATION_ENDPOINTS.markRead(id), { method: 'PATCH' })
+        setNotifItems((current) =>
+          current.map((item) => (item.id === id ? { ...item, read: true } : item)),
+        )
+        setUnreadCount((count) => Math.max(0, count - 1))
+      } catch (error) {
+        setNotifError(errorMessage(error))
+      } finally {
+        setNotifBusyId(null)
+      }
     },
-    [notifUserKey],
+    [],
   )
 
-  const handleToggleNotificationRead = useCallback(
-    (id: string) => {
-      const currentStore = notifStoreRef.current
-      const nextItems = currentStore.items.map((item) =>
-        item.id === id ? { ...item, read: !item.read } : item,
+  const handleMarkAllNotificationsRead = useCallback(async () => {
+    setNotifBusyId('ALL')
+    setNotifError('')
+    try {
+      await apiRequest(NOTIFICATION_ENDPOINTS.readAll, { method: 'PATCH' })
+      setNotifItems((current) => current.map((item) => ({ ...item, read: true })))
+      setUnreadCount(0)
+    } catch (error) {
+      setNotifError(errorMessage(error))
+    } finally {
+      setNotifBusyId(null)
+    }
+  }, [])
+
+  const handleAcknowledgeNotification = useCallback(async (id: string) => {
+    setNotifBusyId(id)
+    setNotifError('')
+    try {
+      await apiRequest(NOTIFICATION_ENDPOINTS.acknowledge(id), { method: 'PATCH' })
+      setNotifItems((current) =>
+        current.map((item) =>
+          item.id === id
+            ? {
+              ...item,
+              read: true,
+              acknowledged: true,
+              acknowledgedAt: new Date().toISOString(),
+              needsAcknowledge: false,
+            }
+            : item,
+        ),
       )
-      const nextStore: NotificationStore = { ...currentStore, items: nextItems }
-      notifStoreRef.current = nextStore
-      setNotificationStore(nextStore)
-      saveNotificationStore(notifUserKey, nextStore)
-    },
-    [notifUserKey],
-  )
-
-  const handleMarkAllNotificationsRead = useCallback(() => {
-    const currentStore = notifStoreRef.current
-    const nextItems = currentStore.items.map((item) => ({ ...item, read: true }))
-    const nextStore: NotificationStore = { ...currentStore, items: nextItems }
-    notifStoreRef.current = nextStore
-    setNotificationStore(nextStore)
-    saveNotificationStore(notifUserKey, nextStore)
-  }, [notifUserKey])
-
-  const handleClearReadNotifications = useCallback(() => {
-    const currentStore = notifStoreRef.current
-    const nextItems = currentStore.items.filter((item) => !item.read)
-    const nextStore: NotificationStore = { ...currentStore, items: nextItems }
-    notifStoreRef.current = nextStore
-    setNotificationStore(nextStore)
-    saveNotificationStore(notifUserKey, nextStore)
-  }, [notifUserKey])
-
-  const unreadCount = useMemo(
-    () => notificationStore.items.filter((item) => !item.read).length,
-    [notificationStore.items],
-  )
+      setUnreadCount((count) => Math.max(0, count - 1))
+    } catch (error) {
+      setNotifError(errorMessage(error))
+    } finally {
+      setNotifBusyId(null)
+    }
+  }, [])
 
   const visiblePage: Page =
     page === 'dashboard' && !canSeeDashboard
@@ -1302,9 +1344,11 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
                   ? fallbackPage
                   : page === 'tu-accounts' && !canManageTu
                     ? fallbackPage
-                    : page === 'daily-findings' && !canViewFindings
+                    : page === 'audit-log' && !canViewAudit
                       ? fallbackPage
-                      : page
+                      : page === 'daily-findings' && !canViewFindings
+                        ? fallbackPage
+                        : page
 
   return (
     <main className="st-layout">
@@ -1369,6 +1413,14 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
               onClick={() => setPage('tu-accounts')}
             >
               Akun TU
+            </button>
+          )}
+          {canViewAudit && (
+            <button
+              className={visiblePage === 'audit-log' ? 'is-active' : ''}
+              onClick={() => setPage('audit-log')}
+            >
+              Audit log
             </button>
           )}
           {canViewFindings && (
@@ -1436,14 +1488,18 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
           </div>
           <NotificationBell
             role={user.role}
-            items={notificationStore.items}
+            items={notifItems}
             unreadCount={unreadCount}
             loading={notifLoading}
             error={notifError}
+            onOpenDropdown={() => void refreshNotifications(false)}
             onRefresh={() => void refreshNotifications(false)}
-            onMarkRead={handleMarkNotificationRead}
-            onMarkAllRead={handleMarkAllNotificationsRead}
-            onOpenCenter={() => setPage('notifications')}
+            onMarkRead={(id) => void handleMarkNotificationRead(id)}
+            onMarkAllRead={() => void handleMarkAllNotificationsRead()}
+            onOpenCenter={() => {
+              setPage('notifications')
+              void refreshNotifications(false)
+            }}
             onNavigateTarget={(target) => setPage(target)}
           />
         </header>
@@ -1454,16 +1510,19 @@ export default function SprintTwo({ user, onLogout }: { user: User; onLogout: ()
           ) : visiblePage === 'notifications' ? (
             <NotificationCenter
               role={user.role}
-              items={notificationStore.items}
+              items={notifItems}
               loading={notifLoading}
               error={notifError}
+              busyId={notifBusyId}
               lastCheckedAt={lastCheckedAt}
               onRefresh={() => void refreshNotifications(false)}
-              onToggleRead={handleToggleNotificationRead}
-              onMarkAllRead={handleMarkAllNotificationsRead}
-              onClearRead={handleClearReadNotifications}
+              onMarkRead={(id) => void handleMarkNotificationRead(id)}
+              onMarkAllRead={() => void handleMarkAllNotificationsRead()}
+              onAcknowledge={(id) => void handleAcknowledgeNotification(id)}
               onNavigateTarget={(target) => setPage(target)}
             />
+          ) : visiblePage === 'audit-log' ? (
+            <AuditLogPanel user={user} />
           ) : visiblePage === 'approvals' ? (
             <LoanApprovalPanel user={user} onStatusTransition={handleManualStatusTransition} />
           ) : visiblePage === 'handover' ? (

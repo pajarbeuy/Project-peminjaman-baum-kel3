@@ -10,6 +10,7 @@ import {
   type StudentLoanRequest,
 } from '../utils/studentLoanHistory'
 import {
+  getMinEligibleLoanDateWib,
   sanitizeSingleLineInput,
   sanitizeTextInput,
   validatePhoneInput,
@@ -29,15 +30,6 @@ type LabOption = {
   pengelola: string | null
 }
 
-function getMinEligibleDate(): string {
-  const target = new Date()
-  target.setDate(target.getDate() + 7)
-  const year = target.getFullYear()
-  const month = String(target.getMonth() + 1).padStart(2, '0')
-  const day = String(target.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
 export default function StudentEditLoanPage({
   loan,
   onBack,
@@ -51,7 +43,7 @@ export default function StudentEditLoanPage({
 }) {
   const editable = isLoanEditableByStudent(loan.status)
   const lockMessage = getLoanLockMessage(loan.status)
-  const minDate = useMemo(() => getMinEligibleDate(), [])
+  const minDate = useMemo(() => getMinEligibleLoanDateWib(7), [])
   const statusInfo = STATUS_META[loan.status]
 
   const [draft, setDraft] = useState<StudentLoanEditDraft>(() => createEditDraftFromLoan(loan))
@@ -251,7 +243,7 @@ export default function StudentEditLoanPage({
                     setDraft((current) => ({ ...current, tanggalMulai: event.target.value }))
                   }
                 />
-                <span className="st-field-hint">Minimal H-7: {minDate}</span>
+                <span className="st-field-hint">Minimal H-7 (WIB): {minDate}</span>
               </div>
               <div className="st-field">
                 <label htmlFor="edit-durasi-hari">Durasi (hari)</label>

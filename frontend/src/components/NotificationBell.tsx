@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { STATUS_META, formatDateTimeId } from '../utils/loanApproval'
 import {
-  TRIGGER_META,
   getNotificationTargetPage,
+  getNotificationTypeMeta,
   type NotificationItem,
   type NotificationTargetPage,
 } from '../utils/notifications'
@@ -32,6 +32,7 @@ export default function NotificationBell({
   unreadCount,
   loading,
   error,
+  onOpenDropdown,
   onRefresh,
   onMarkRead,
   onMarkAllRead,
@@ -43,6 +44,7 @@ export default function NotificationBell({
   unreadCount: number
   loading: boolean
   error: string
+  onOpenDropdown: () => void
   onRefresh: () => void
   onMarkRead: (id: string) => void
   onMarkAllRead: () => void
@@ -74,6 +76,12 @@ export default function NotificationBell({
     }
   }, [open])
 
+  function handleToggle() {
+    const nextOpen = !open
+    setOpen(nextOpen)
+    if (nextOpen) onOpenDropdown()
+  }
+
   function handleSelectItem(item: NotificationItem) {
     if (!item.read) onMarkRead(item.id)
     setOpen(false)
@@ -92,7 +100,7 @@ export default function NotificationBell({
         }
         aria-expanded={open}
         aria-haspopup="true"
-        onClick={() => setOpen((current) => !current)}
+        onClick={handleToggle}
       >
         <BellIcon />
         {unreadCount > 0 && (
@@ -139,7 +147,7 @@ export default function NotificationBell({
           <div className="st-bell-body">
             {loading && latestItems.length === 0 ? (
               <p className="st-bell-empty" role="status">
-                Memeriksa pembaruan status…
+                Memuat notifikasi…
               </p>
             ) : error && latestItems.length === 0 ? (
               <p className="st-bell-error" role="alert">
@@ -147,12 +155,12 @@ export default function NotificationBell({
               </p>
             ) : latestItems.length === 0 ? (
               <p className="st-bell-empty">
-                Belum ada notifikasi. Perubahan status pengajuan akan muncul otomatis di sini.
+                Belum ada notifikasi dari server. Perubahan status pengajuan akan muncul di sini.
               </p>
             ) : (
               <ul className="st-bell-list">
                 {latestItems.map((item) => {
-                  const triggerInfo = TRIGGER_META[item.triggerType]
+                  const typeInfo = getNotificationTypeMeta(item.type)
                   return (
                     <li
                       key={item.id}
@@ -176,9 +184,15 @@ export default function NotificationBell({
                           </span>
                           <span className="st-bell-item-msg">{item.message}</span>
                           <span className="st-bell-item-meta">
-                            <span>{triggerInfo.shortLabel}</span>
+                            <span>{typeInfo.shortLabel}</span>
                             <span>·</span>
                             <span>{STATUS_META[item.toStatus].shortLabel}</span>
+                            {item.needsAcknowledge && (
+                              <>
+                                <span>·</span>
+                                <span>Perlu diketahui</span>
+                              </>
+                            )}
                             <span>·</span>
                             <time dateTime={item.createdAt}>
                               {formatDateTimeId(item.createdAt)}

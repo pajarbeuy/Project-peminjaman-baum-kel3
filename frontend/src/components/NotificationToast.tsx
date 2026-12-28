@@ -1,5 +1,5 @@
 import { STATUS_META } from '../utils/loanApproval'
-import { TRIGGER_META, type NotificationItem } from '../utils/notifications'
+import { getNotificationTypeMeta, type NotificationItem } from '../utils/notifications'
 
 export default function NotificationToast({
   toasts,
@@ -21,7 +21,7 @@ export default function NotificationToast({
       aria-label="Pemberitahuan perubahan status"
     >
       {toasts.map((toast) => {
-        const triggerInfo = TRIGGER_META[toast.triggerType]
+        const typeInfo = getNotificationTypeMeta(toast.type)
         const toMeta = STATUS_META[toast.toStatus]
         return (
           <article key={toast.id} className={`st-toast-card is-${toast.tone}`}>
@@ -30,7 +30,7 @@ export default function NotificationToast({
             </span>
             <div className="st-toast-body">
               <div className="st-toast-meta">
-                <span className="st-toast-trigger">{triggerInfo.label}</span>
+                <span className="st-toast-trigger">{typeInfo.label}</span>
                 <span className={`st-loan-badge is-${toMeta.tone}`}>
                   <span aria-hidden="true">{toMeta.icon}</span>
                   <span>{toMeta.shortLabel}</span>

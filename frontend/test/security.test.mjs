@@ -17,6 +17,13 @@ const moduleUrl = `data:text/javascript;base64,${Buffer.from(transpiled, 'utf8')
 
 const {
   DEFAULT_API_BASE_URL,
+  BACKGROUND_POLL_HEADER,
+  buildBackgroundPollHeaders,
+  isValidIsoDate,
+  getJakartaIsoDate,
+  addDaysToIsoDate,
+  getMinEligibleLoanDateWib,
+  normalizeStockAvailability,
   resolveSafeApiBaseUrl,
   resolveSafeApiPath,
   sanitizeDownloadFilename,
@@ -178,4 +185,78 @@ test('validasi unggah berkas memeriksa nama, ekstensi ganda, ukuran, MIME, dan m
 
   const spoofedPdf = new File([htmlBytes], 'palsu.pdf', { type: 'application/pdf' })
   assert.ok(await validateUploadFile(spoofedPdf, maxBytes))
+})
+
+test('CR-07: buildBackgroundPollHeaders hanya memasang header untuk polling latar belakang', () => {
+  assert.equal(BACKGROUND_POLL_HEADER, 'x-background-poll')
+  assert.deepEqual(buildBackgroundPollHeaders(true), { 'x-background-poll': 'true' })
+  assert.equal(buildBackgroundPollHeaders(false), undefined)
+})
+
+test('CR-08: perhitungan tanggal WIB (Asia/Jakarta) dan batas H-7 konsisten sekitar tengah malam', () => {
+  assert.equal(isValidIsoDate('2026-12-28'), true)
+  assert.equal(isValidIsoDate('2024-02-29'), true)
+  assert.equal(isValidIsoDate('2026-02-30'), false)
+  assert.equal(isValidIsoDate('2026-13-01'), false)
+  assert.equal(isValidIsoDate('28-12-2026'), false)
+
+  // 2026-12-27 17:30 UTC == 2026-12-28 00:30 WIB (sudah ganti hari di WIB, belum di UTC)
+  const afterMidnightWib = new Date('2026-12-27T17:30:00.000Z')
+  assert.equal(getJakartaIsoDate(afterMidnightWib), '2026-12-28')
+  assert.equal(addDaysToIsoDate('2026-12-28', 7), '2027-01-04')
+  assert.equal(getMinEligibleLoanDateWib(7, afterMidnightWib), '2027-01-04')
+
+  // 2026-12-27 16:59 UTC == 2026-12-27 23:59 WIB (masih 27 Des di WIB)
+  const beforeMidnightWib = new Date('2026-12-27T16:59:59.000Z')
+  assert.equal(getJakartaIsoDate(beforeMidnightWib), '2026-12-27')
+  assert.equal(getMinEligibleLoanDateWib(7, beforeMidnightWib), '2027-01-03')
+
+  // Validator form menolak tanggal kalender fiktif
+  assert.ok(
+    validateLoanFormInput({
+      tanggalMulai: '2026-02-30',
+      minDate: '2026-02-01',
+      durasiHari: 1,
+      keperluan: 'Rapat',
+      unitKerja: 'BEM',
+      penanggungJawab: 'Ani',
+      kontakPeminjam: '081234567890',
+      resourceId: 'room-1',
+    }),
+  )
+})
+
+test('CR-02: normalizeStockAvailability menjaga tampilan stok aman dan menandai inkonsistensi', () => {
+  assert.deepEqual(
+    normalizeStockAvailability({
+      totalStok: 10,
+      jumlahDipinjam: 3,
+      jumlahTerpakai: 2,
+      stokTersedia: 5,
+    }),
+    {
+      totalStok: 10,
+      jumlahDipinjam: 3,
+      jumlahTerpakai: 2,
+      stokTersedia: 5,
+      isInconsistent: false,
+    },
+  )
+
+  const negative = normalizeStockAvailability({
+    totalStok: 4,
+    jumlahDipinjam: 3,
+    jumlahTerpakai: 3,
+    stokTersedia: -2,
+  })
+  assert.equal(negative.stokTersedia, 0)
+  assert.equal(negative.isInconsistent, true)
+
+  const overflow = normalizeStockAvailability({
+    totalStok: 5,
+    jumlahDipinjam: 4,
+    jumlahTerpakai: 2,
+    stokTersedia: 1,
+  })
+  assert.equal(overflow.isInconsistent, true)
 })

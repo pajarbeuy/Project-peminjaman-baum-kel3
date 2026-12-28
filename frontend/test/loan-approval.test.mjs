@@ -19,6 +19,7 @@ const moduleUrl = `data:text/javascript;base64,${Buffer.from(transpiled, 'utf8')
 const {
   MAX_REJECTION_REASON_LENGTH,
   STATUS_META,
+  buildLoanActionBody,
   filterLoanRequests,
   getApprovalNavLabel,
   getAvailableActions,
@@ -30,6 +31,8 @@ const {
   getTuChecklistIssues,
   isActionableForRole,
   isStaffReviewerRole,
+  sanitizeLoanDocumentList,
+  sanitizeLoanDocumentMeta,
   validateRejectionReason,
 } = await import(moduleUrl)
 
@@ -143,8 +146,11 @@ test('BAUM_STAFF gets exact lifecycle actions without invalid transitions', () =
   )
   assert.deepEqual(
     getAvailableActions('BAUM_STAFF', makeRequest({ status: 'DIPROSES_BAUM' })).map((a) => a.key),
-    ['approve', 'reject'],
+    ['reject'],
   )
+  const baumReject = getAvailableActions('BAUM_STAFF', makeRequest({ status: 'DIPROSES_BAUM' }))[0]
+  assert.equal(baumReject.endpoint, '/loan-requests/req-123/reject')
+  assert.deepEqual(buildLoanActionBody(baumReject, 'Stok habis'), { alasan: 'Stok habis' })
   assert.deepEqual(
     getAvailableActions('BAUM_STAFF', makeRequest({ status: 'DISETUJUI' })).map((a) => a.key),
     ['handover'],
@@ -163,11 +169,19 @@ test('BAUM_STAFF gets exact lifecycle actions without invalid transitions', () =
   )
 })
 
-test('KABAG_UMUM only acts on DIPROSES_BAUM and KABIRO is always read-only', () => {
+test('KABAG_UMUM only acts on DIPROSES_BAUM via baum-decision and KABIRO is always read-only', () => {
+  const kabagActions = getAvailableActions('KABAG_UMUM', makeRequest({ status: 'DIPROSES_BAUM' }))
   assert.deepEqual(
-    getAvailableActions('KABAG_UMUM', makeRequest({ status: 'DIPROSES_BAUM' })).map((a) => a.key),
+    kabagActions.map((a) => a.key),
     ['approve', 'reject'],
   )
+  assert.equal(kabagActions[0].endpoint, '/loan-requests/req-123/baum-decision')
+  assert.deepEqual(buildLoanActionBody(kabagActions[0]), { keputusan: 'SETUJU' })
+  assert.equal(kabagActions[1].endpoint, '/loan-requests/req-123/baum-decision')
+  assert.deepEqual(buildLoanActionBody(kabagActions[1], 'Bentrok jadwal'), {
+    keputusan: 'TOLAK',
+    alasan: 'Bentrok jadwal',
+  })
   for (const status of ['DRAFT', 'DIAJUKAN', 'DIVERIFIKASI_TU', 'DISETUJUI', 'DIKELUARKAN', 'SELESAI', 'DITOLAK']) {
     assert.deepEqual(getAvailableActions('KABAG_UMUM', makeRequest({ status })), [])
   }
@@ -263,4 +277,35 @@ test('getRejectReasonPresets provides role-appropriate presets', () => {
   assert.ok(getRejectReasonPresets('KABAG_UMUM').length > 0)
   assert.deepEqual(getRejectReasonPresets('KABIRO'), [])
   assert.deepEqual(getRejectReasonPresets('MAHASISWA'), [])
+})
+
+test('CR-03: sanitizeLoanDocumentMeta & sanitizeLoanDocumentList membuang storagePath dan field internal', () => {
+  const rawDoc = {
+    id: 'doc-1',
+    loanRequestId: 'req-123',
+    jenis: 'SURAT_BIDANG_3',
+    namaAsli: 'surat-izin.pdf',
+    mimeType: 'application/pdf',
+    ukuran: 2048,
+    storagePath: '/var/app/storage/private/documents/secret-uuid.pdf',
+    internalChecksum: 'sha256:abc',
+    createdAt: '2026-12-23T08:00:00.000Z',
+  }
+
+  const sanitized = sanitizeLoanDocumentMeta(rawDoc)
+  assert.deepEqual(sanitized, {
+    id: 'doc-1',
+    jenis: 'SURAT_BIDANG_3',
+    namaAsli: 'surat-izin.pdf',
+    mimeType: 'application/pdf',
+    ukuran: 2048,
+    createdAt: '2026-12-23T08:00:00.000Z',
+  })
+  assert.equal('storagePath' in sanitized, false)
+  assert.equal('internalChecksum' in sanitized, false)
+  assert.equal(sanitizeLoanDocumentMeta({ id: 'bad', jenis: 'UNKNOWN' }), null)
+
+  const list = sanitizeLoanDocumentList([rawDoc, null, { id: 'bad' }])
+  assert.equal(list.length, 1)
+  assert.equal('storagePath' in list[0], false)
 })

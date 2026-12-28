@@ -20,6 +20,16 @@ const loanApprovalUrl = toDataUrl(
   }).outputText,
 )
 
+const securitySource = await readFile(
+  new URL('../src/utils/security.ts', import.meta.url),
+  'utf8',
+)
+const securityUrl = toDataUrl(
+  ts.transpileModule(securitySource, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText,
+)
+
 const dashboardSource = await readFile(
   new URL('../src/utils/dashboard.ts', import.meta.url),
   'utf8',
@@ -28,7 +38,9 @@ const dashboardJs = ts
   .transpileModule(dashboardSource, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
   })
-  .outputText.replace(/(['"])\.\/loanApproval\1/g, JSON.stringify(loanApprovalUrl))
+  .outputText
+  .replace(/(['"])\.\/loanApproval\1/g, JSON.stringify(loanApprovalUrl))
+  .replace(/(['"])\.\/security\1/g, JSON.stringify(securityUrl))
 
 const {
   buildLoanStatusDistribution,
@@ -37,8 +49,10 @@ const {
   getBorrowedItems,
   getDashboardLoansEndpoint,
   getDashboardScopeLabel,
+  getInconsistentStockItems,
   getStockLevel,
   getStockWatchlist,
+  getTodayIsoDate,
   groupItemsByCategory,
   groupRoomsByFloor,
 } = await import(toDataUrl(dashboardJs))
@@ -158,4 +172,14 @@ test('buildLoanStatusDistribution returns ordered non-zero bars with percentages
     ],
   )
   assert.deepEqual(buildLoanStatusDistribution([]), [])
+})
+
+test('CR-08 & CR-02: getTodayIsoDate memakai WIB dan getInconsistentStockItems mendeteksi anomali stok', () => {
+  assert.equal(getTodayIsoDate(new Date('2026-12-27T17:30:00.000Z')), '2026-12-28')
+
+  const anomalies = getInconsistentStockItems([
+    { id: 'ok', kode: 'A', nama: 'Mic', kategori: 'Audio', totalStok: 5, jumlahDipinjam: 2, stokTersedia: 3 },
+    { id: 'neg', kode: 'B', nama: 'Proyektor', kategori: 'Visual', totalStok: 2, jumlahDipinjam: 2, stokTersedia: -1 },
+  ])
+  assert.deepEqual(anomalies.map((item) => item.id), ['neg'])
 })

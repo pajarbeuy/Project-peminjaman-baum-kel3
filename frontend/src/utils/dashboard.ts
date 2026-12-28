@@ -1,4 +1,5 @@
 import { STATUS_META, type LoanRequestStatus, type StatusTone } from './loanApproval'
+import { getJakartaIsoDate, normalizeStockAvailability } from './security'
 
 export type DashboardRoom = {
   id: string
@@ -96,10 +97,7 @@ export function canViewDashboard(role: string): boolean {
 }
 
 export function getTodayIsoDate(now = new Date()): string {
-  const year = now.getFullYear()
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const day = String(now.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
+  return getJakartaIsoDate(now)
 }
 
 export function getDashboardLoansEndpoint(role: string): string {
@@ -252,6 +250,10 @@ export function getStockWatchlist(items: DashboardItem[]): DashboardItem[] {
     const diff = (Number(a.stokTersedia) || 0) - (Number(b.stokTersedia) || 0)
     return diff !== 0 ? diff : a.nama.localeCompare(b.nama, 'id-ID')
   })
+}
+
+export function getInconsistentStockItems(items: DashboardItem[]): DashboardItem[] {
+  return items.filter((item) => normalizeStockAvailability(item).isInconsistent)
 }
 
 export function buildLoanStatusDistribution(loans: DashboardLoanLite[]): LoanStatusBar[] {
