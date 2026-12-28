@@ -29,10 +29,7 @@ import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import type { UploadedDocumentFile } from '../common/interfaces/uploaded-file.interface';
 import { CreateLoanRequestDto } from './dto/create-loan-request.dto';
 import { UpdateLoanRequestDto } from './dto/update-loan-request.dto';
-import {
-  BAUM_VISIBLE_STATUSES,
-  ListBaumLoanRequestsQueryDto,
-} from './dto/list-baum-loan-requests-query.dto';
+import { ListBaumLoanRequestsQueryDto } from './dto/list-baum-loan-requests-query.dto';
 import { LoanRequestsService } from './loan-requests.service';
 import { RejectLoanRequestDto } from './dto/reject-loan-request.dto';
 import { TuDecisionDto } from './dto/tu-decision.dto';
@@ -132,20 +129,32 @@ export class LoanRequestsController {
 
   @Get('mine')
   @ApiOperation({ summary: 'Daftar pengajuan milik pengguna yang sedang login' })
+  @ApiQuery({ name: 'page', required: false, example: 1, description: 'Nomor halaman opsional (>= 1)' })
+  @ApiQuery({ name: 'limit', required: false, example: 20, description: 'Jumlah item per halaman opsional (1-100)' })
   @ApiResponse({
     status: 200,
     description: 'Daftar pengajuan milik pengguna.',
     schema: { example: [LOAN_REQUEST_EXAMPLE] },
   })
   @ApiResponse(apiErrorExample(401, 'Unauthorized', 'Unauthorized', 'Belum terautentikasi.'))
-  findMine(@CurrentUser() user: JwtPayload) {
-    return this.service.findMine(user.sub);
+  findMine(
+    @CurrentUser() user: JwtPayload,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.findMine(
+      user.sub,
+      page !== undefined ? Number(page) : undefined,
+      limit !== undefined ? Number(limit) : undefined,
+    );
   }
 
   @Get('tu/faculty')
   @UseGuards(RolesGuard)
   @Roles(Role.TU)
   @ApiOperation({ summary: 'Daftar pengajuan mahasiswa dari fakultas asal TU (BR-03)' })
+  @ApiQuery({ name: 'page', required: false, example: 1, description: 'Nomor halaman opsional (>= 1)' })
+  @ApiQuery({ name: 'limit', required: false, example: 20, description: 'Jumlah item per halaman opsional (1-100)' })
   @ApiResponse({
     status: 200,
     description: 'Daftar pengajuan non-draft dalam fakultas TU.',
@@ -153,8 +162,16 @@ export class LoanRequestsController {
   })
   @ApiResponse(apiErrorExample(401, 'Unauthorized', 'Unauthorized', 'Belum terautentikasi.'))
   @ApiResponse(apiErrorExample(403, 'Forbidden', 'Akun TU tidak memiliki cakupan fakultas yang valid.', 'Bukan role TU atau akun TU tidak memiliki fakultas terdaftar.'))
-  findTuFacultyRequests(@CurrentUser() user: JwtPayload) {
-    return this.service.findTuFacultyRequests(user.sub);
+  findTuFacultyRequests(
+    @CurrentUser() user: JwtPayload,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.findTuFacultyRequests(
+      user.sub,
+      page !== undefined ? Number(page) : undefined,
+      limit !== undefined ? Number(limit) : undefined,
+    );
   }
 
   @Get('tu/faculty/:id')
@@ -185,21 +202,20 @@ export class LoanRequestsController {
   @ApiOperation({
     summary: 'Daftar pengajuan yang telah diverifikasi TU untuk BAUM/Kabag/Kabiro',
   })
-  @ApiQuery({
-    name: 'status',
-    required: false,
-    enum: BAUM_VISIBLE_STATUSES,
-  })
   @ApiResponse({
     status: 200,
     description: 'Daftar pengajuan pasca-verifikasi TU.',
     schema: { example: [{ ...HYDRATED_REPORT_EXAMPLE, status: 'DIVERIFIKASI_TU' }] },
   })
-  @ApiResponse(apiErrorExample(400, 'Bad Request', 'Filter status tidak valid untuk antrean BAUM.', 'Query status tidak valid.'))
+  @ApiResponse(apiErrorExample(400, 'Bad Request', 'Filter status tidak valid untuk antrean BAUM.', 'Query status atau parameter pagination tidak valid.'))
   @ApiResponse(apiErrorExample(401, 'Unauthorized', 'Unauthorized', 'Belum terautentikasi.'))
   @ApiResponse(apiErrorExample(403, 'Forbidden', 'Anda tidak memiliki akses untuk melakukan tindakan ini.', 'Hanya untuk BAUM_STAFF, KABAG_UMUM, atau KABIRO.'))
   findBaumRequests(@Query() query: ListBaumLoanRequestsQueryDto) {
-    return this.service.findBaumRequests(query.status);
+    return this.service.findBaumRequests(
+      query.status,
+      query.page,
+      query.limit,
+    );
   }
 
   @Get('baum/:id')
@@ -406,8 +422,11 @@ export class LoanRequestsController {
 
   @Post(':id/approve')
   @UseGuards(RolesGuard)
-  @Roles(Role.BAUM_STAFF, Role.KABAG_UMUM)
-  @ApiOperation({ summary: 'Menyetujui pengajuan peminjaman (DIPROSES_BAUM -> DISETUJUI)' })
+  @Roles(Role.KABAG_UMUM)
+  @ApiOperation({
+    summary:
+      'Menyetujui pengajuan peminjaman (DIPROSES_BAUM -> DISETUJUI, khusus Kabag Umum dengan validasi ketersediaan)',
+  })
   @ApiParam({ name: 'id', description: 'UUID pengajuan peminjaman' })
   @ApiResponse({
     status: 201,
@@ -415,9 +434,9 @@ export class LoanRequestsController {
     schema: { example: { ...LOAN_REQUEST_EXAMPLE, status: 'DISETUJUI' } },
   })
   @ApiResponse(apiErrorExample(401, 'Unauthorized', 'Unauthorized', 'Belum terautentikasi.'))
-  @ApiResponse(apiErrorExample(403, 'Forbidden', 'Anda tidak memiliki akses untuk melakukan tindakan ini.', 'Hanya untuk BAUM_STAFF atau KABAG_UMUM.'))
+  @ApiResponse(apiErrorExample(403, 'Forbidden', 'Anda tidak memiliki akses untuk melakukan tindakan ini.', 'Hanya untuk KABAG_UMUM.'))
   @ApiResponse(apiErrorExample(404, 'Not Found', 'Pengajuan tidak ditemukan.', 'Pengajuan tidak ditemukan.'))
-  @ApiResponse(apiErrorExample(409, 'Conflict', 'Transisi status atau role tidak valid.', 'Status bukan DIPROSES_BAUM.'))
+  @ApiResponse(apiErrorExample(409, 'Conflict', 'Transisi status atau role tidak valid.', 'Status bukan DIPROSES_BAUM, jadwal bentrok, atau stok barang tidak mencukupi.'))
   approve(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
     return this.service.transition(id, user.sub, user.role, 'approve');
   }

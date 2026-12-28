@@ -1,11 +1,18 @@
 import { NestFactory, Reflector } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
+import {
+  createAuthRateLimitMiddleware,
+  securityHeadersMiddleware,
+} from './common/middleware/http-security.middleware';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+
+  app.use(securityHeadersMiddleware);
+  app.use(createAuthRateLimitMiddleware());
 
   app.enableCors({
     origin: process.env.FRONTEND_URL ?? 'http://localhost:5173',
@@ -52,8 +59,11 @@ async function bootstrap() {
 
   const port = process.env.PORT ?? 3000;
   await app.listen(port);
-  console.log(`🚀  Server berjalan di http://localhost:${port}/api/v1`);
-  console.log(`📄  Swagger docs: http://localhost:${port}/api/docs`);
+  const logger = new Logger('Bootstrap');
+  logger.log(`Server berjalan di http://localhost:${port}/api/v1`);
+  if (process.env.NODE_ENV !== 'production') {
+    logger.log(`Swagger docs tersedia di http://localhost:${port}/api/docs`);
+  }
 }
 
 bootstrap();

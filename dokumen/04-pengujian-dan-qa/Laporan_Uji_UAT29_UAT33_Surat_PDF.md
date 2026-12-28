@@ -8,8 +8,8 @@
 - **Lingkungan uji:** Database MySQL uji terisolasi `peminjaman_ukri_uat_pdf_tmp` (14 migration dijalankan dari awal, data uji non-PII sementara, lalu seluruh database uji, berkas unggahan sementara, dan PDF uji dibersihkan setelah pengujian).
 - **Dokumen acuan:**
   - `SRS_UKRI_Kelompok3_Versi_2.0_Revisi.docx` (**UAT 29**, **UAT 33**, `FR-29a`, `BR-10`)
-  - [testing_rules.md](../.agents/testing_rules.md) (#13)
-  - [API_Backend_Untuk_Frontend.md](./API_Backend_Untuk_Frontend.md)
+  - [testing_rules.md](../../.agents/testing_rules.md) (#13)
+  - [API_Backend_Untuk_Frontend.md](../03-arsitektur-dan-api/API_Backend_Untuk_Frontend.md)
 
 ---
 

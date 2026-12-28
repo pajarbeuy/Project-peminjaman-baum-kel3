@@ -8,7 +8,7 @@
 - **Dokumen rujukan:**
   - [Catatan_Perbandingan_WebSocket_vs_Polling.md](./Catatan_Perbandingan_WebSocket_vs_Polling.md)
   - [API_Backend_Untuk_Frontend.md](./API_Backend_Untuk_Frontend.md)
-  - [architecture.md](../.agents/architecture.md)
+  - [architecture.md](../../.agents/architecture.md)
 
 ---
 
@@ -34,7 +34,7 @@ Selain uji in-process ke DB lokal di atas, seluruh suite pengujian otomatis back
 
 ## 3. Keputusan Resmi untuk Sprint 4 (Backend)
 
-1. **Tetapkan REST Polling Adaptif sebagai mekanisme pembaruan data Sprint 4** — **tidak** mengimplementasikan WebSocket/Socket.IO maupun Redis pada Sprint 4, sesuai [architecture.md](../.agents/architecture.md) dan hasil uji prototipe (`0 bytes` pada `304 Not Modified`, `56 bytes` / `7 ms` pada `unread-count`).
+1. **Tetapkan REST Polling Adaptif sebagai mekanisme pembaruan data Sprint 4** — **tidak** mengimplementasikan WebSocket/Socket.IO maupun Redis pada Sprint 4, sesuai [architecture.md](../../.agents/architecture.md) dan hasil uji prototipe (`0 bytes` pada `304 Not Modified`, `56 bytes` / `7 ms` pada `unread-count`).
 2. **Kontrak backend Sprint 4 dikunci pada endpoint berikut:**
    - `GET /api/v1/dashboard` (dengan `ETag`, `If-None-Match` → `304`, `Cache-Control: private, no-cache`, `generatedAt`, serta CORS `exposedHeaders: ['ETag']`).
    - `GET /api/v1/notifications/unread-count` (untuk seluruh role terautentikasi, `isRead = false`, menggunakan indeks `IDX_notifications_recipient_read_created`).
