@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { ApiError, apiRequest } from '../services/api'
+import { apiRequest } from '../services/api'
 import { formatDateTimeId } from '../utils/loanApproval'
 import { sanitizeSingleLineInput } from '../utils/security'
 import {
   TU_ACCOUNTS_ENDPOINTS,
+  buildTuListEndpoint,
   filterTuAccounts,
   getFacultyTuCounts,
-  loadTuPreviewAccounts,
-  saveTuPreviewAccounts,
   summarizeTuCoverage,
   validateCreateTuAccountForm,
   validateUpdateTuAccountForm,
@@ -17,12 +16,9 @@ import {
   type TuFilterStatus,
 } from '../utils/tuAccounts'
 
-type DataMode = 'api' | 'preview'
-
 type PanelState = {
   accounts: TuAccount[]
   faculties: TuAccountFaculty[]
-  mode: DataMode
   loading: boolean
   error: string
   facultyError: string
@@ -45,19 +41,11 @@ function getErrorText(error: unknown): string {
   return error instanceof Error ? error.message : 'Terjadi kesalahan. Silakan coba lagi.'
 }
 
-function makePreviewId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `preview-${crypto.randomUUID().slice(0, 8)}`
-  }
-  return `preview-${Date.now().toString(36)}`
-}
-
 export default function TuAccountsPanel() {
   const [refreshKey, setRefreshKey] = useState(0)
   const [state, setState] = useState<PanelState>({
     accounts: [],
     faculties: [],
-    mode: 'api',
     loading: true,
     error: '',
     facultyError: '',
@@ -76,6 +64,8 @@ export default function TuAccountsPanel() {
 
   const [editTarget, setEditTarget] = useState<TuAccount | null>(null)
   const [editName, setEditName] = useState('')
+  const [editEmail, setEditEmail] = useState('')
+  const [editPassword, setEditPassword] = useState('')
   const [editFacultyId, setEditFacultyId] = useState('')
   const [editError, setEditError] = useState('')
   const [savingEdit, setSavingEdit] = useState(false)
@@ -91,7 +81,7 @@ export default function TuAccountsPanel() {
         setState((current) => ({ ...current, loading: true, error: '', facultyError: '' }))
         return Promise.allSettled([
           apiRequest<TuAccountFaculty[]>('/faculties', { signal: controller.signal }),
-          apiRequest<TuAccount[]>(TU_ACCOUNTS_ENDPOINTS.list, { signal: controller.signal }),
+          apiRequest<TuAccount[]>(buildTuListEndpoint(), { signal: controller.signal }),
         ])
       })
       .then((results) => {
@@ -102,26 +92,10 @@ export default function TuAccountsPanel() {
           facultiesRes.status === 'rejected' ? getErrorText(facultiesRes.reason) : ''
 
         if (accountsRes.status === 'fulfilled') {
-          const list = Array.isArray(accountsRes.value)
-            ? accountsRes.value.filter((entry) => entry.role === 'TU')
-            : []
+          const list = Array.isArray(accountsRes.value) ? accountsRes.value : []
           setState({
             accounts: list,
             faculties,
-            mode: 'api',
-            loading: false,
-            error: '',
-            facultyError,
-          })
-          return
-        }
-
-        const reason = accountsRes.reason
-        if (reason instanceof ApiError && (reason.status === 404 || reason.status === 405)) {
-          setState({
-            accounts: loadTuPreviewAccounts(),
-            faculties,
-            mode: 'preview',
             loading: false,
             error: '',
             facultyError,
@@ -132,9 +106,8 @@ export default function TuAccountsPanel() {
         setState({
           accounts: [],
           faculties,
-          mode: 'api',
           loading: false,
-          error: getErrorText(reason),
+          error: getErrorText(accountsRes.reason),
           facultyError,
         })
       })
@@ -181,6 +154,8 @@ export default function TuAccountsPanel() {
   function openEditModal(account: TuAccount) {
     setEditTarget(account)
     setEditName(account.namaLengkap)
+    setEditEmail(account.email)
+    setEditPassword('')
     setEditFacultyId(account.fakultasId ?? '')
     setEditError('')
   }
@@ -203,51 +178,23 @@ export default function TuAccountsPanel() {
 
     setCreating(true)
     try {
-      if (state.mode === 'preview') {
-        const previewAccount: TuAccount = {
-          id: makePreviewId(),
-          namaLengkap: sanitizedName,
-          email: sanitizedEmail,
-          role: 'TU',
-          fakultasId: sanitizedFacultyId,
-          isActive: true,
-          createdAt: new Date().toISOString(),
-        }
-        const nextAccounts = [previewAccount, ...state.accounts]
-        saveTuPreviewAccounts(nextAccounts)
-        setState((current) => ({ ...current, accounts: nextAccounts }))
-        setCreateOpen(false)
-        setNotice({
-          tone: 'success',
-          message: `Draf lokal akun TU "${sanitizedName}" untuk ${facultyLabel} disimpan (belum tersimpan di backend karena endpoint /users belum aktif).`,
-        })
-        return
-      }
-
       await apiRequest<TuAccount>(TU_ACCOUNTS_ENDPOINTS.create, {
         method: 'POST',
         body: JSON.stringify({
-          namaLengkap: sanitizedName,
           email: sanitizedEmail,
           password: createForm.password,
-          role: 'TU',
+          namaLengkap: sanitizedName,
           fakultasId: sanitizedFacultyId,
         }),
       })
       setCreateOpen(false)
       setNotice({
         tone: 'success',
-        message: `Akun TU "${sanitizedName}" berhasil dibuat dan ditetapkan untuk ${facultyLabel}.`,
+        message: `Akun TU "${sanitizedName}" berhasil dibuat di server dan ditetapkan untuk ${facultyLabel}.`,
       })
       setRefreshKey((key) => key + 1)
     } catch (error) {
-      if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
-        setCreateError(
-          'Endpoint POST /users belum tersedia di backend. Muat ulang halaman untuk beralih ke mode pratinjau lokal.',
-        )
-      } else {
-        setCreateError(getErrorText(error))
-      }
+      setCreateError(getErrorText(error))
     } finally {
       setCreating(false)
     }
@@ -258,48 +205,43 @@ export default function TuAccountsPanel() {
     if (!editTarget) return
     setEditError('')
 
+    const sanitizedName = sanitizeSingleLineInput(editName, 120)
+    const sanitizedEmail = sanitizeSingleLineInput(editEmail, 254).toLowerCase()
+    const sanitizedFacultyId = sanitizeSingleLineInput(editFacultyId, 120)
+
     const validationError = validateUpdateTuAccountForm({
-      namaLengkap: editName,
-      fakultasId: editFacultyId,
+      namaLengkap: sanitizedName,
+      email: sanitizedEmail,
+      password: editPassword,
+      fakultasId: sanitizedFacultyId,
     })
     if (validationError) {
       setEditError(validationError)
       return
     }
 
-    const sanitizedName = sanitizeSingleLineInput(editName, 120)
-    const sanitizedFacultyId = sanitizeSingleLineInput(editFacultyId, 120)
     const facultyLabel = facultyMap.get(sanitizedFacultyId) ?? 'Fakultas terpilih'
+    const payload: Record<string, string> = {
+      namaLengkap: sanitizedName,
+      fakultasId: sanitizedFacultyId,
+    }
+    if (sanitizedEmail && sanitizedEmail !== editTarget.email.toLowerCase()) {
+      payload.email = sanitizedEmail
+    }
+    if (editPassword.length > 0) {
+      payload.password = editPassword
+    }
 
     setSavingEdit(true)
     try {
-      if (state.mode === 'preview') {
-        const nextAccounts = state.accounts.map((account) =>
-          account.id === editTarget.id
-            ? { ...account, namaLengkap: sanitizedName, fakultasId: sanitizedFacultyId }
-            : account,
-        )
-        saveTuPreviewAccounts(nextAccounts)
-        setState((current) => ({ ...current, accounts: nextAccounts }))
-        setEditTarget(null)
-        setNotice({
-          tone: 'success',
-          message: `Draf lokal akun TU "${sanitizedName}" diperbarui ke ${facultyLabel}.`,
-        })
-        return
-      }
-
       await apiRequest<TuAccount>(TU_ACCOUNTS_ENDPOINTS.update(editTarget.id), {
         method: 'PATCH',
-        body: JSON.stringify({
-          namaLengkap: sanitizedName,
-          fakultasId: sanitizedFacultyId,
-        }),
+        body: JSON.stringify(payload),
       })
       setEditTarget(null)
       setNotice({
         tone: 'success',
-        message: `Penugasan akun TU "${sanitizedName}" berhasil diperbarui ke ${facultyLabel}.`,
+        message: `Data akun TU "${sanitizedName}" berhasil diperbarui di server (${facultyLabel}).`,
       })
       setRefreshKey((key) => key + 1)
     } catch (error) {
@@ -314,27 +256,13 @@ export default function TuAccountsPanel() {
     const nextActive = !toggleTarget.isActive
     setToggling(true)
     try {
-      if (state.mode === 'preview') {
-        const nextAccounts = state.accounts.map((account) =>
-          account.id === toggleTarget.id ? { ...account, isActive: nextActive } : account,
-        )
-        saveTuPreviewAccounts(nextAccounts)
-        setState((current) => ({ ...current, accounts: nextAccounts }))
-        setNotice({
-          tone: 'success',
-          message: `Draf lokal akun TU "${toggleTarget.namaLengkap}" kini ${nextActive ? 'aktif' : 'nonaktif'}.`,
-        })
-        setToggleTarget(null)
-        return
-      }
-
-      const endpoint = nextActive
-        ? TU_ACCOUNTS_ENDPOINTS.activate(toggleTarget.id)
-        : TU_ACCOUNTS_ENDPOINTS.deactivate(toggleTarget.id)
-      await apiRequest<TuAccount>(endpoint, { method: 'PATCH' })
+      await apiRequest<TuAccount>(TU_ACCOUNTS_ENDPOINTS.updateStatus(toggleTarget.id), {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: nextActive }),
+      })
       setNotice({
         tone: 'success',
-        message: `Akun TU "${toggleTarget.namaLengkap}" berhasil ${nextActive ? 'diaktifkan' : 'dinonaktifkan'}.`,
+        message: `Status akun TU "${toggleTarget.namaLengkap}" berhasil diubah menjadi ${nextActive ? 'aktif' : 'nonaktif'}.`,
       })
       setToggleTarget(null)
       setRefreshKey((key) => key + 1)
@@ -353,8 +281,9 @@ export default function TuAccountsPanel() {
           <p className="st-kicker">MANAJEMEN AKUN TU · KHUSUS BAUM</p>
           <h1>Kelola akun TU per fakultas</h1>
           <p>
-            Buat akun staf Tata Usaha (TU) dan tetapkan cakupan fakultas agar verifikasi tahap
-            pertama sesuai wewenang (BR-03).
+            Buat akun staf Tata Usaha (TU) dan tetapkan cakupan fakultas langsung melalui API
+            backend (<code>/api/v1/users/tu</code>) sesuai wewenang verifikasi tahap pertama
+            (BR-03).
           </p>
         </div>
         <div className="st-row-actions">
@@ -376,20 +305,6 @@ export default function TuAccountsPanel() {
           </button>
         </div>
       </div>
-
-      {state.mode === 'preview' && (
-        <div className="st-tu-preview-banner" role="note">
-          <strong>Mode pratinjau lokal — API manajemen akun TU belum aktif di backend</strong>
-          <p>
-            Endpoint kontrak <code>GET/POST /users</code> dan{' '}
-            <code>PATCH /users/&#123;id&#125;</code> belum tersedia di backend (saat ini hanya{' '}
-            <code>GET /users/me</code>). Data fakultas diambil langsung dari{' '}
-            <code>GET /faculties</code>, sedangkan perubahan akun TU di halaman ini disimpan
-            sebagai draf pratinjau lokal browser dan <strong>tidak menyimpan kata sandi</strong>{' '}
-            serta belum membuat akun login di server.
-          </p>
-        </div>
-      )}
 
       {state.facultyError && (
         <div className="st-alert" role="alert">
@@ -430,9 +345,7 @@ export default function TuAccountsPanel() {
         >
           <span className="st-stat-label">Total akun TU</span>
           <strong className="st-stat-value">{state.loading ? '—' : coverage.totalAccounts}</strong>
-          <span className="st-stat-hint">
-            {state.mode === 'preview' ? 'Draf pratinjau lokal' : 'Terdaftar di sistem'}
-          </span>
+          <span className="st-stat-hint">Terdaftar di database server</span>
         </button>
         <button
           type="button"
@@ -488,11 +401,7 @@ export default function TuAccountsPanel() {
                     <strong>{faculty.nama}</strong>
                     <span className={`st-loan-badge is-${covered ? 'success' : 'warning'}`}>
                       <span aria-hidden="true">{covered ? '✓' : '!'}</span>
-                      <span>
-                        {covered
-                          ? `${activeCount} TU aktif`
-                          : 'Belum ada TU aktif'}
-                      </span>
+                      <span>{covered ? `${activeCount} TU aktif` : 'Belum ada TU aktif'}</span>
                     </span>
                     {inactiveCount > 0 && (
                       <small className="st-muted st-tu-inactive-note">
@@ -581,7 +490,7 @@ export default function TuAccountsPanel() {
 
       {state.loading ? (
         <div className="st-empty" role="status">
-          Memuat daftar akun TU…
+          Memuat daftar akun TU dari server…
         </div>
       ) : state.error ? (
         <div className="st-alert" role="alert">
@@ -597,7 +506,7 @@ export default function TuAccountsPanel() {
       ) : filteredAccounts.length === 0 ? (
         <div className="st-empty">
           {state.accounts.length === 0
-            ? 'Belum ada akun TU yang tercatat. Klik "Buat akun TU" untuk menambahkan akun dan menetapkan fakultas.'
+            ? 'Belum ada akun TU yang terdaftar di server. Klik "Buat akun TU" untuk menambahkan akun dan menetapkan fakultas.'
             : 'Tidak ada akun TU yang cocok dengan filter atau pencarian.'}
         </div>
       ) : (
@@ -615,9 +524,10 @@ export default function TuAccountsPanel() {
             </thead>
             <tbody>
               {filteredAccounts.map((account) => {
-                const facultyName = account.fakultasId
-                  ? (facultyMap.get(account.fakultasId) ?? 'Fakultas tidak ditemukan')
-                  : null
+                const facultyName = account.fakultas?.nama
+                  ?? (account.fakultasId
+                    ? (facultyMap.get(account.fakultasId) ?? 'Fakultas tidak ditemukan')
+                    : null)
                 return (
                   <tr key={account.id}>
                     <td>
@@ -654,7 +564,7 @@ export default function TuAccountsPanel() {
                           className="st-button st-button-secondary"
                           onClick={() => openEditModal(account)}
                         >
-                          Ubah fakultas
+                          Ubah data / fakultas
                         </button>
                         <button
                           type="button"
@@ -703,8 +613,8 @@ export default function TuAccountsPanel() {
             </button>
             <h2 id="create-tu-title">Buat akun TU baru</h2>
             <p className="st-muted">
-              Role otomatis ditetapkan sebagai <strong>TU</strong> dan hanya dapat memverifikasi
-              pengajuan dari fakultas yang dipilih.
+              Role otomatis ditetapkan sebagai <strong>TU</strong> oleh backend dan hanya dapat
+              memverifikasi pengajuan dari fakultas yang dipilih.
             </p>
             <form className="st-form" onSubmit={(event) => void handleCreateSubmit(event)}>
               <label htmlFor="tu-create-name">
@@ -799,13 +709,6 @@ export default function TuAccountsPanel() {
                 />
               </label>
 
-              {state.mode === 'preview' && (
-                <p className="st-note">
-                  Dalam mode pratinjau lokal, kata sandi hanya divalidasi dan tidak pernah disimpan
-                  di browser.
-                </p>
-              )}
-
               {createError && (
                 <p className="st-form-error" role="alert">
                   {createError}
@@ -854,8 +757,8 @@ export default function TuAccountsPanel() {
             >
               ×
             </button>
-            <h2 id="edit-tu-title">Ubah penugasan fakultas TU</h2>
-            <p className="st-muted">{editTarget.email}</p>
+            <h2 id="edit-tu-title">Ubah data &amp; fakultas akun TU</h2>
+            <p className="st-muted">ID: {editTarget.id}</p>
             <form className="st-form" onSubmit={(event) => void handleEditSubmit(event)}>
               <label htmlFor="tu-edit-name">
                 Nama lengkap
@@ -866,6 +769,18 @@ export default function TuAccountsPanel() {
                   maxLength={120}
                   value={editName}
                   onChange={(event) => setEditName(event.target.value)}
+                />
+              </label>
+
+              <label htmlFor="tu-edit-email">
+                Email institusi
+                <input
+                  id="tu-edit-email"
+                  type="email"
+                  required
+                  maxLength={254}
+                  value={editEmail}
+                  onChange={(event) => setEditEmail(event.target.value)}
                 />
               </label>
 
@@ -884,6 +799,20 @@ export default function TuAccountsPanel() {
                     </option>
                   ))}
                 </select>
+              </label>
+
+              <label htmlFor="tu-edit-password">
+                Kata sandi baru (opsional)
+                <input
+                  id="tu-edit-password"
+                  type="password"
+                  minLength={8}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={editPassword}
+                  onChange={(event) => setEditPassword(event.target.value)}
+                  placeholder="Kosongkan jika tidak ingin mengubah kata sandi"
+                />
               </label>
 
               {editError && (

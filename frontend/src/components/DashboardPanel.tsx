@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ApiError, apiRequest } from '../services/api'
+import { ApiError, apiRequest, apiRequestWithMeta, buildBackgroundPollHeaders } from '../services/api'
 import { formatDateId, getApprovalNavLabel, isStaffReviewerRole } from '../utils/loanApproval'
 import { canAccessHandover } from '../utils/handover'
 import RealtimeDashboardPrototype from './RealtimeDashboardPrototype'
@@ -16,6 +16,7 @@ import {
   getBorrowedItems,
   getDashboardLoansEndpoint,
   getDashboardScopeLabel,
+  getInconsistentStockItems,
   getStockLevel,
   getStockWatchlist,
   getTodayIsoDate,
@@ -26,6 +27,7 @@ import {
   type DashboardLoanLite,
   type DashboardRoom,
 } from '../utils/dashboard'
+import { normalizeStockAvailability } from '../utils/security'
 
 type DashboardUser = {
   namaLengkap: string
@@ -34,11 +36,50 @@ type DashboardUser = {
 
 type DashboardTargetPage = 'master' | 'availability' | 'booking' | 'history' | 'approvals' | 'handover'
 
+type UsedResourceItem = {
+  loanRequestId: string
+  status: string
+  tanggalMulai: string
+  durasiHari: number
+  unitKerja: string
+  ruang: { id: string; kode: string; lantai: number; nomor: number } | null
+  laboratorium: { id: string; kode: string; nama: string; pengelola: string | null } | null
+}
+
+type OverdueLoanItem = {
+  id: string
+  status: string
+  tanggalMulai: string
+  durasiHari: number
+  unitKerja: string
+  keperluan: string
+  peminjam?: { namaLengkap?: string | null } | null
+  ruang?: { kode: string; lantai: number } | null
+  laboratorium?: { nama: string; kode: string } | null
+  melewatiBatasWaktuTunggu?: boolean
+  durasiMenungguJam?: number
+  batasWaktuTungguJam?: number
+}
+
+type BackendDashboardData = {
+  role: string
+  generatedAt?: string
+  fakultas?: { id: string; nama: string }
+  menungguVerifikasiTu?: number
+  jumlahMelewatiBatasWaktu?: number
+  pengajuanMelewatiBatasWaktu?: OverdueLoanItem[]
+  ruangSedangDipakai?: UsedResourceItem[]
+  labSedangDipakai?: UsedResourceItem[]
+  notifikasiBelumDiketahui?: number
+}
+
 type DashboardState = {
   rooms: DashboardRoom[]
   labs: DashboardLab[]
   items: DashboardItem[]
   loans: DashboardLoanLite[]
+  backendSummary: BackendDashboardData | null
+  lastNotModified: boolean
   loading: boolean
   errors: string[]
 }
@@ -80,12 +121,15 @@ export default function DashboardPanel({
     labs: [],
     items: [],
     loans: [],
+    backendSummary: null,
+    lastNotModified: false,
     loading: true,
     errors: [],
   })
 
   const abortRef = useRef<AbortController | null>(null)
   const signatureRef = useRef<string | null>(null)
+  const etagRef = useRef<string | null>(null)
   const hasLoadedOnceRef = useRef(false)
   const consecutiveErrorsRef = useRef(0)
 
@@ -101,14 +145,53 @@ export default function DashboardPanel({
         setState((current) => ({ ...current, loading: true, errors: [] }))
       }
 
+      const pollHeaders: Record<string, string> = buildBackgroundPollHeaders(silent) ?? {}
+      const dashHeaders: Record<string, string> = { ...pollHeaders }
+      if (etagRef.current) dashHeaders['If-None-Match'] = etagRef.current
+
       try {
+        const dashRes = await apiRequestWithMeta<BackendDashboardData>('/dashboard', {
+          signal: controller.signal,
+          headers: dashHeaders,
+        })
+        if (controller.signal.aborted) return
+
+        if (dashRes.etag) {
+          etagRef.current = dashRes.etag
+        }
+
+        const latencyMs = Math.max(1, Math.round(performance.now() - startedAt))
+
+        // 304 Not Modified: pertahankan state terakhir tanpa menimpa data.
+        if (dashRes.notModified && hasLoadedOnceRef.current) {
+          consecutiveErrorsRef.current = 0
+          setConsecutiveErrors(0)
+          setRetryAfterSeconds(undefined)
+          setState((current) => ({ ...current, lastNotModified: true, loading: false, errors: [] }))
+          setTickCount((count) => count + 1)
+          setSamples((current) => [
+            {
+              latencyMs,
+              hadError: false,
+              timestampIso: new Date().toISOString(),
+              changedCount: 0,
+            },
+            ...current,
+          ].slice(0, 12))
+          return
+        }
+
         const results = await Promise.allSettled([
           apiRequest<DashboardRoom[]>(`/rooms?date=${encodeURIComponent(today)}`, {
             signal: controller.signal,
+            headers: pollHeaders,
           }),
-          apiRequest<DashboardLab[]>('/labs', { signal: controller.signal }),
-          apiRequest<DashboardItem[]>('/items', { signal: controller.signal }),
-          apiRequest<DashboardLoanLite[]>(loansEndpoint, { signal: controller.signal }),
+          apiRequest<DashboardLab[]>('/labs', { signal: controller.signal, headers: pollHeaders }),
+          apiRequest<DashboardItem[]>('/items', { signal: controller.signal, headers: pollHeaders }),
+          apiRequest<DashboardLoanLite[]>(loansEndpoint, {
+            signal: controller.signal,
+            headers: pollHeaders,
+          }),
         ])
         if (controller.signal.aborted) return
 
@@ -138,7 +221,7 @@ export default function DashboardPanel({
           }
         }
 
-        const latencyMs = Math.max(1, Math.round(performance.now() - startedAt))
+        const totalLatencyMs = Math.max(1, Math.round(performance.now() - startedAt))
         const allFailed = errors.length === 4
         const hadError = errors.length > 0
         const nextSignature = buildDashboardSignature({ rooms, items, loans })
@@ -148,10 +231,25 @@ export default function DashboardPanel({
         if (!allFailed) {
           signatureRef.current = nextSignature
           hasLoadedOnceRef.current = true
-          setState({ rooms, labs, items, loans, loading: false, errors })
-          setLastUpdatedAt(new Date().toISOString())
+          setState({
+            rooms,
+            labs,
+            items,
+            loans,
+            backendSummary: dashRes.data,
+            lastNotModified: false,
+            loading: false,
+            errors,
+          })
+          setLastUpdatedAt(dashRes.data?.generatedAt ?? new Date().toISOString())
         } else {
-          setState((current) => ({ ...current, loading: false, errors }))
+          setState((current) => ({
+            ...current,
+            backendSummary: dashRes.data ?? current.backendSummary,
+            lastNotModified: false,
+            loading: false,
+            errors,
+          }))
         }
 
         const nextErrors = hadError ? consecutiveErrorsRef.current + 1 : 0
@@ -164,10 +262,36 @@ export default function DashboardPanel({
         }
         setSamples((current) => [
           {
-            latencyMs,
+            latencyMs: totalLatencyMs,
             hadError,
             timestampIso: new Date().toISOString(),
             changedCount: changed ? 1 : 0,
+          },
+          ...current,
+        ].slice(0, 12))
+      } catch (error) {
+        if (controller.signal.aborted) return
+        const latencyMs = Math.max(1, Math.round(performance.now() - startedAt))
+        const retryAfter = error instanceof ApiError && error.status === 429
+          ? error.retryAfterSeconds ?? 10
+          : undefined
+        const nextErrors = consecutiveErrorsRef.current + 1
+        consecutiveErrorsRef.current = nextErrors
+        setConsecutiveErrors(nextErrors)
+        setRetryAfterSeconds(retryAfter)
+        setState((current) => ({
+          ...current,
+          loading: false,
+          lastNotModified: false,
+          errors: [formatError('Dashboard API', error)],
+        }))
+        setTickCount((count) => count + 1)
+        setSamples((current) => [
+          {
+            latencyMs,
+            hadError: true,
+            timestampIso: new Date().toISOString(),
+            changedCount: 0,
           },
           ...current,
         ].slice(0, 12))
@@ -239,6 +363,10 @@ export default function DashboardPanel({
   const categorySummaries = useMemo(() => groupItemsByCategory(state.items), [state.items])
   const borrowedItems = useMemo(() => getBorrowedItems(state.items), [state.items])
   const stockWatchlist = useMemo(() => getStockWatchlist(state.items), [state.items])
+  const inconsistentStockItems = useMemo(
+    () => getInconsistentStockItems(state.items),
+    [state.items],
+  )
   const statusBars = useMemo(() => buildLoanStatusDistribution(state.loans), [state.loans])
 
   const activeLabIds = useMemo(() => {
@@ -391,6 +519,139 @@ export default function DashboardPanel({
           </span>
         </button>
       </div>
+
+      {/* Ringkasan SLA Menunggu Lama & Sarana Dipakai dari GET /api/v1/dashboard */}
+      {state.backendSummary && (
+        <section className="st-detail-card" aria-label="Penanda SLA dan sarana sedang dipakai">
+          <div className="st-detail-card-head">
+            <h3>
+              Pemantauan SLA &amp; Sarana Dipakai (<code>GET /dashboard</code>)
+            </h3>
+            <span className={`st-spike-state is-${state.lastNotModified ? 'info' : 'success'}`}>
+              {state.lastNotModified ? '304 Not Modified (ETag sama)' : '200 OK (data terbaru)'}
+            </span>
+          </div>
+
+          <div className="st-approval-stats">
+            <div className="st-stat-card">
+              <span className="st-stat-label">Melewati batas tunggu (SLA)</span>
+              <strong className="st-stat-value">
+                {state.backendSummary.jumlahMelewatiBatasWaktu ?? 0}
+              </strong>
+              <span className="st-stat-hint">
+                Batas:{' '}
+                {state.backendSummary.pengajuanMelewatiBatasWaktu?.[0]?.batasWaktuTungguJam ?? 24}{' '}
+                jam
+              </span>
+            </div>
+            {Array.isArray(state.backendSummary.ruangSedangDipakai) && (
+              <div className="st-stat-card">
+                <span className="st-stat-label">Ruang sedang dipakai / disetujui</span>
+                <strong className="st-stat-value">
+                  {state.backendSummary.ruangSedangDipakai.length}
+                </strong>
+                <span className="st-stat-hint">Dari field ruangSedangDipakai</span>
+              </div>
+            )}
+            {Array.isArray(state.backendSummary.labSedangDipakai) && (
+              <div className="st-stat-card">
+                <span className="st-stat-label">Lab sedang dipakai / disetujui</span>
+                <strong className="st-stat-value">
+                  {state.backendSummary.labSedangDipakai.length}
+                </strong>
+                <span className="st-stat-hint">Dari field labSedangDipakai</span>
+              </div>
+            )}
+            {typeof state.backendSummary.notifikasiBelumDiketahui === 'number' && (
+              <div className="st-stat-card">
+                <span className="st-stat-label">Notifikasi belum diketahui</span>
+                <strong className="st-stat-value">
+                  {state.backendSummary.notifikasiBelumDiketahui}
+                </strong>
+                <span className="st-stat-hint">Khusus Kabiro Umum</span>
+              </div>
+            )}
+          </div>
+
+          {(state.backendSummary.pengajuanMelewatiBatasWaktu?.length ?? 0) > 0 && (
+            <div className="st-alert" role="status">
+              <div>
+                <strong>
+                  Perhatian: {state.backendSummary.jumlahMelewatiBatasWaktu} pengajuan melewati
+                  batas waktu tunggu!
+                </strong>
+                <ul className="st-issue-list">
+                  {state.backendSummary.pengajuanMelewatiBatasWaktu?.slice(0, 5).map((item) => (
+                    <li key={item.id}>
+                      <strong>{item.unitKerja}</strong> ({item.status}) — menunggu{' '}
+                      <strong>{item.durasiMenungguJam ?? 0} jam</strong> (batas{' '}
+                      {item.batasWaktuTungguJam ?? 24} jam) · {formatDateId(item.tanggalMulai)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              {canReview && (
+                <button
+                  type="button"
+                  className="st-button st-button-secondary"
+                  onClick={() => onNavigate('approvals')}
+                >
+                  Tinjau antrean
+                </button>
+              )}
+            </div>
+          )}
+
+          {((state.backendSummary.ruangSedangDipakai?.length ?? 0) > 0
+            || (state.backendSummary.labSedangDipakai?.length ?? 0) > 0) && (
+            <div className="st-table-wrap">
+              <table className="st-table">
+                <thead>
+                  <tr>
+                    <th>Jenis</th>
+                    <th>Nama / Kode</th>
+                    <th>Unit Kerja</th>
+                    <th>Jadwal</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {state.backendSummary.ruangSedangDipakai?.map((entry) => (
+                    <tr key={`room-${entry.loanRequestId}`}>
+                      <td>Ruang</td>
+                      <td>
+                        <strong>
+                          Ruang {entry.ruang?.kode ?? '—'} (Lt. {entry.ruang?.lantai ?? '—'})
+                        </strong>
+                      </td>
+                      <td>{entry.unitKerja}</td>
+                      <td>
+                        {formatDateId(entry.tanggalMulai)} ({entry.durasiHari} hari)
+                      </td>
+                      <td>{entry.status}</td>
+                    </tr>
+                  ))}
+                  {state.backendSummary.labSedangDipakai?.map((entry) => (
+                    <tr key={`lab-${entry.loanRequestId}`}>
+                      <td>Lab</td>
+                      <td>
+                        <strong>
+                          {entry.laboratorium?.nama ?? '—'} ({entry.laboratorium?.kode ?? '—'})
+                        </strong>
+                      </td>
+                      <td>{entry.unitKerja}</td>
+                      <td>
+                        {formatDateId(entry.tanggalMulai)} ({entry.durasiHari} hari)
+                      </td>
+                      <td>{entry.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Row 2: Grafik Ringkas */}
       <div className="st-dash-charts-grid">
@@ -686,22 +947,25 @@ export default function DashboardPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {borrowedItems.map((item) => (
-                    <tr key={item.id}>
-                      <td>
-                        <div className="st-cell-primary">{item.nama}</div>
-                        <div className="st-cell-meta">{item.kode}</div>
-                      </td>
-                      <td>{item.kategori}</td>
-                      <td>
-                        <span className="st-loan-badge is-warning">
-                          <span aria-hidden="true">↗</span>
-                          <span>{item.jumlahDipinjam}</span>
-                        </span>
-                      </td>
-                      <td>{item.stokTersedia}</td>
-                    </tr>
-                  ))}
+                  {borrowedItems.map((item) => {
+                    const safeStock = normalizeStockAvailability(item)
+                    return (
+                      <tr key={item.id}>
+                        <td>
+                          <div className="st-cell-primary">{item.nama}</div>
+                          <div className="st-cell-meta">{item.kode}</div>
+                        </td>
+                        <td>{item.kategori}</td>
+                        <td>
+                          <span className="st-loan-badge is-warning">
+                            <span aria-hidden="true">↗</span>
+                            <span>{safeStock.jumlahDipinjam}</span>
+                          </span>
+                        </td>
+                        <td>{safeStock.stokTersedia}</td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>
@@ -729,6 +993,16 @@ export default function DashboardPanel({
             )}
           </div>
 
+          {inconsistentStockItems.length > 0 && (
+            <div className="st-alert" role="alert">
+              <span>
+                Perhatian: terdeteksi inkonsistensi angka stok pada{' '}
+                <strong>{inconsistentStockItems.length}</strong> barang dari server. Nilai negatif
+                disembunyikan sebagai 0; mohon konfirmasi data stok di backend.
+              </span>
+            </div>
+          )}
+
           {state.loading ? (
             <p className="st-muted" role="status">Memuat pantauan stok…</p>
           ) : stockWatchlist.length === 0 ? (
@@ -745,8 +1019,14 @@ export default function DashboardPanel({
                 </thead>
                 <tbody>
                   {displayedStock.map((item) => {
-                    const level = getStockLevel(item)
-                    const pct = Math.round((item.stokTersedia / Math.max(1, item.totalStok)) * 100)
+                    const safeStock = normalizeStockAvailability(item)
+                    const level = getStockLevel({
+                      totalStok: safeStock.totalStok,
+                      stokTersedia: safeStock.stokTersedia,
+                    })
+                    const pct = Math.round(
+                      (safeStock.stokTersedia / Math.max(1, safeStock.totalStok)) * 100,
+                    )
                     return (
                       <tr key={item.id}>
                         <td>
@@ -755,7 +1035,7 @@ export default function DashboardPanel({
                         </td>
                         <td>
                           <div className="st-cell-primary">
-                            {item.stokTersedia} / {item.totalStok}
+                            {safeStock.stokTersedia} / {safeStock.totalStok}
                           </div>
                           <div className="st-mini-meter" aria-hidden="true">
                             <div
@@ -765,9 +1045,9 @@ export default function DashboardPanel({
                           </div>
                         </td>
                         <td>
-                          <span className={`st-loan-badge is-${level.tone}`}>
-                            <span aria-hidden="true">{level.icon}</span>
-                            <span>{level.label}</span>
+                          <span className={`st-loan-badge is-${safeStock.isInconsistent ? 'warning' : level.tone}`}>
+                            <span aria-hidden="true">{safeStock.isInconsistent ? '!' : level.icon}</span>
+                            <span>{safeStock.isInconsistent ? 'Perlu cek stok' : level.label}</span>
                           </span>
                         </td>
                       </tr>

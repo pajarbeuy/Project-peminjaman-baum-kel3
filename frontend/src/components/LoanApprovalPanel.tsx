@@ -5,6 +5,7 @@ import {
   MAX_REJECTION_REASON_LENGTH,
   STATUS_META,
   WORKFLOW_STEPS,
+  buildLoanActionBody,
   filterLoanRequests,
   formatDateId,
   formatDateTimeId,
@@ -18,6 +19,7 @@ import {
   getReviewListEndpoint,
   getTuChecklistIssues,
   isActionableForRole,
+  sanitizeLoanDocumentList,
   validateRejectionReason,
   type LoanActionDefinition,
   type LoanDocumentMeta,
@@ -170,8 +172,12 @@ export default function LoanApprovalPanel({
       apiRequest<LoanRequestDetail>(path, { signal: controller.signal })
         .then((detail) => {
           if (controller.signal.aborted) return
-          setDetailState({ data: detail, loading: false, error: '' })
-          setSelectedSummary(detail)
+          const sanitizedDetail: LoanRequestDetail = {
+            ...detail,
+            dokumen: sanitizeLoanDocumentList(detail.dokumen),
+          }
+          setDetailState({ data: sanitizedDetail, loading: false, error: '' })
+          setSelectedSummary(sanitizedDetail)
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return
@@ -471,9 +477,10 @@ export default function LoanApprovalPanel({
     setSubmittingAction(true)
     setModalNotice(null)
     try {
+      const payload = buildLoanActionBody(action, trimmedReason)
       const updated = await apiRequest<LoanRequestReport>(action.endpoint, {
         method: 'POST',
-        ...(action.requiresReason ? { body: JSON.stringify({ alasan: trimmedReason }) } : {}),
+        ...(payload ? { body: JSON.stringify(payload) } : {}),
       })
       const resourceLabel = activeReport.ruang
         ? `Ruang ${activeReport.ruang.kode} · Lt. ${activeReport.ruang.lantai}`
@@ -530,9 +537,10 @@ export default function LoanApprovalPanel({
     try {
       const target = rejectTarget.request
       const trimmed = quickRejectReason.trim()
+      const payload = buildLoanActionBody(rejectTarget.action, trimmed)
       const updated = await apiRequest<LoanRequestReport>(rejectTarget.action.endpoint, {
         method: 'POST',
-        body: JSON.stringify({ alasan: trimmed }),
+        ...(payload ? { body: JSON.stringify(payload) } : {}),
       })
       const resourceLabel = target.ruang
         ? `Ruang ${target.ruang.kode} · Lt. ${target.ruang.lantai}`

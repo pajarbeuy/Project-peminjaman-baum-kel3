@@ -31,6 +31,7 @@ const tuJs = ts
 
 const {
   TU_ACCOUNTS_ENDPOINTS,
+  buildTuListEndpoint,
   canManageTuAccounts,
   filterTuAccounts,
   getFacultyTuCounts,
@@ -72,9 +73,14 @@ test('canManageTuAccounts hanya mengizinkan BAUM_STAFF', () => {
   assert.equal(canManageTuAccounts('TU'), false)
   assert.equal(canManageTuAccounts('KABAG_UMUM'), false)
   assert.equal(canManageTuAccounts('KABIRO'), false)
-  assert.equal(TU_ACCOUNTS_ENDPOINTS.list, '/users?role=TU')
-  assert.equal(TU_ACCOUNTS_ENDPOINTS.update('tu 1'), '/users/tu%201')
-  assert.equal(TU_ACCOUNTS_ENDPOINTS.deactivate('tu-1'), '/users/tu-1/deactivate')
+  assert.equal(TU_ACCOUNTS_ENDPOINTS.list, '/users/tu')
+  assert.equal(TU_ACCOUNTS_ENDPOINTS.create, '/users/tu')
+  assert.equal(TU_ACCOUNTS_ENDPOINTS.update('tu 1'), '/users/tu/tu%201')
+  assert.equal(TU_ACCOUNTS_ENDPOINTS.updateStatus('tu-1'), '/users/tu/tu-1/status')
+  assert.equal(
+    buildTuListEndpoint({ fakultasId: 'fac-1', isActive: true }),
+    '/users/tu?fakultasId=fac-1&isActive=true',
+  )
 })
 
 test('validateCreateTuAccountForm dan validateUpdateTuAccountForm memvalidasi input ketat', () => {

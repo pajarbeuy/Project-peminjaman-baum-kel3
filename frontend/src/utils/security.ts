@@ -37,6 +37,8 @@ export type LoanFormInput = {
 }
 
 export const DEFAULT_API_BASE_URL = 'http://localhost:3000/api/v1'
+export const BACKGROUND_POLL_HEADER = 'x-background-poll'
+export const WIB_TIME_ZONE = 'Asia/Jakarta'
 export const ALLOWED_UPLOAD_MIME_TYPES: readonly AllowedUploadMime[] = [
   'application/pdf',
   'image/jpeg',
@@ -297,8 +299,102 @@ export function validateMasterItemInput(input: MasterItemInput): string | null {
   return null
 }
 
+export function buildBackgroundPollHeaders(
+  isBackgroundPoll: boolean,
+): Record<string, string> | undefined {
+  return isBackgroundPoll ? { [BACKGROUND_POLL_HEADER]: 'true' } : undefined
+}
+
+export function isValidIsoDate(value: string): boolean {
+  if (!ISO_DATE_RE.test(value)) return false
+  const [yearStr, monthStr, dayStr] = value.split('-')
+  const year = Number(yearStr)
+  const month = Number(monthStr)
+  const day = Number(dayStr)
+  const parsed = new Date(Date.UTC(year, month - 1, day))
+  return (
+    parsed.getUTCFullYear() === year
+    && parsed.getUTCMonth() === month - 1
+    && parsed.getUTCDate() === day
+  )
+}
+
+export function getJakartaIsoDate(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: WIB_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now)
+  const year = parts.find((part) => part.type === 'year')?.value ?? ''
+  const month = parts.find((part) => part.type === 'month')?.value ?? ''
+  const day = parts.find((part) => part.type === 'day')?.value ?? ''
+  return `${year}-${month}-${day}`
+}
+
+export function addDaysToIsoDate(isoDate: string, days: number): string {
+  if (!isValidIsoDate(isoDate) || !Number.isInteger(days)) {
+    throw new Error('Tanggal atau jumlah hari tidak valid.')
+  }
+  const [year, month, day] = isoDate.split('-').map(Number)
+  const target = new Date(Date.UTC(year, month - 1, day))
+  target.setUTCDate(target.getUTCDate() + days)
+  const nextYear = String(target.getUTCFullYear())
+  const nextMonth = String(target.getUTCMonth() + 1).padStart(2, '0')
+  const nextDay = String(target.getUTCDate()).padStart(2, '0')
+  return `${nextYear}-${nextMonth}-${nextDay}`
+}
+
+export function getMinEligibleLoanDateWib(daysAhead = 7, now = new Date()): string {
+  return addDaysToIsoDate(getJakartaIsoDate(now), daysAhead)
+}
+
+export type NormalizedStockAvailability = {
+  totalStok: number
+  jumlahDipinjam: number
+  jumlahTerpakai: number
+  stokTersedia: number
+  isInconsistent: boolean
+}
+
+export function normalizeStockAvailability(item: {
+  totalStok: number
+  jumlahDipinjam: number
+  stokTersedia: number
+  jumlahTerpakai?: number
+}): NormalizedStockAvailability {
+  const rawTotal = Number(item.totalStok)
+  const rawBorrowed = Number(item.jumlahDipinjam)
+  const rawReserved = item.jumlahTerpakai === undefined ? 0 : Number(item.jumlahTerpakai)
+  const rawAvailable = Number(item.stokTersedia)
+
+  const totalStok = Number.isFinite(rawTotal) ? Math.max(0, rawTotal) : 0
+  const jumlahDipinjam = Number.isFinite(rawBorrowed) ? Math.max(0, rawBorrowed) : 0
+  const jumlahTerpakai = Number.isFinite(rawReserved) ? Math.max(0, rawReserved) : 0
+  const stokTersedia = Number.isFinite(rawAvailable) ? Math.max(0, rawAvailable) : 0
+
+  const isInconsistent =
+    !Number.isFinite(rawTotal)
+    || !Number.isFinite(rawBorrowed)
+    || !Number.isFinite(rawAvailable)
+    || rawTotal < 0
+    || rawBorrowed < 0
+    || rawReserved < 0
+    || rawAvailable < 0
+    || rawAvailable > totalStok
+    || jumlahDipinjam + jumlahTerpakai > totalStok
+
+  return {
+    totalStok,
+    jumlahDipinjam,
+    jumlahTerpakai,
+    stokTersedia,
+    isInconsistent,
+  }
+}
+
 export function validateLoanFormInput(input: LoanFormInput): string | null {
-  if (!ISO_DATE_RE.test(input.tanggalMulai)) {
+  if (!isValidIsoDate(input.tanggalMulai)) {
     return 'Format tanggal peminjaman tidak valid.'
   }
   if (input.tanggalMulai < input.minDate) {

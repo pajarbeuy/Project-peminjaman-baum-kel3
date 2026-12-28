@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import SprintTwo from './SprintTwo'
-import { ApiError, apiRequest } from './services/api'
+import { ApiError, SESSION_EXPIRED_EVENT, apiRequest } from './services/api'
 import {
   createClientRateLimiter,
   sanitizeSingleLineInput,
@@ -68,6 +68,20 @@ function App() {
   const [programRequestVersion, setProgramRequestVersion] = useState(0)
   const [cooldownSeconds, setCooldownSeconds] = useState(0)
   const isLogin = mode === 'login'
+
+  useEffect(() => {
+    const handleSessionExpired = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail
+      setSignedInUser(null)
+      setMode('login')
+      setNotice(
+        detail?.message
+          ?? 'Sesi Anda telah berakhir. Silakan masuk kembali.',
+      )
+    }
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired)
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired)
+  }, [])
 
   useEffect(() => {
     if (cooldownSeconds <= 0) return

@@ -51,6 +51,53 @@ export type LoanDocumentMeta = {
   createdAt: string
 }
 
+const VALID_DOCUMENT_KINDS = new Set<LoanDocumentKind>([
+  'SURAT_BIDANG_3',
+  'KTM',
+  'BIODATA_ORMAWA',
+])
+
+/**
+ * Hanya mengambil field metadata dokumen yang aman untuk UI dan membuang field
+ * internal server seperti `storagePath` agar tidak disimpan atau ditampilkan.
+ */
+export function sanitizeLoanDocumentMeta(raw: unknown): LoanDocumentMeta | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const entry = raw as Record<string, unknown>
+  const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+  const jenis = typeof entry.jenis === 'string' ? (entry.jenis as LoanDocumentKind) : null
+  const namaAsli = typeof entry.namaAsli === 'string' ? entry.namaAsli.trim() : ''
+  const mimeType = typeof entry.mimeType === 'string' ? entry.mimeType.trim() : ''
+  const ukuran = Number(entry.ukuran)
+  const createdAt = typeof entry.createdAt === 'string' ? entry.createdAt : ''
+
+  if (!id || !jenis || !VALID_DOCUMENT_KINDS.has(jenis) || !namaAsli || !mimeType) {
+    return null
+  }
+  if (!Number.isFinite(ukuran) || ukuran < 0) {
+    return null
+  }
+
+  return {
+    id,
+    jenis,
+    namaAsli,
+    mimeType,
+    ukuran,
+    createdAt,
+  }
+}
+
+export function sanitizeLoanDocumentList(raw: unknown): LoanDocumentMeta[] {
+  if (!Array.isArray(raw)) return []
+  const result: LoanDocumentMeta[] = []
+  for (const entry of raw) {
+    const clean = sanitizeLoanDocumentMeta(entry)
+    if (clean) result.push(clean)
+  }
+  return result
+}
+
 export type LoanItemDetail = {
   itemId: string
   nama: string | null
@@ -110,6 +157,24 @@ export type LoanActionDefinition = {
   requiresReason: boolean
   disabled: boolean
   disabledReason?: string
+  bodyFormat?: 'none' | 'reject-reason' | 'baum-approve' | 'baum-reject'
+}
+
+export function buildLoanActionBody(
+  action: Pick<LoanActionDefinition, 'requiresReason' | 'bodyFormat'>,
+  reason?: string,
+): Record<string, unknown> | undefined {
+  const trimmed = reason?.trim() ?? ''
+  if (action.bodyFormat === 'baum-approve') {
+    return { keputusan: 'SETUJU' }
+  }
+  if (action.bodyFormat === 'baum-reject') {
+    return { keputusan: 'TOLAK', alasan: trimmed }
+  }
+  if (action.bodyFormat === 'reject-reason' || action.requiresReason) {
+    return { alasan: trimmed }
+  }
+  return undefined
 }
 
 export type StatusTone = 'neutral' | 'warning' | 'info' | 'success' | 'active' | 'danger'
@@ -285,30 +350,51 @@ export function getAvailableActions(role: string, request: LoanRequestReport): L
     ]
   }
 
-  if ((role === 'BAUM_STAFF' || role === 'KABAG_UMUM') && request.status === 'DIPROSES_BAUM') {
+  if (role === 'BAUM_STAFF' && request.status === 'DIPROSES_BAUM') {
     return [
-      {
-        key: 'approve',
-        label: 'Setujui pengajuan',
-        confirmTitle: 'Konfirmasi persetujuan pengajuan',
-        confirmDescription:
-          'Status berubah menjadi DISETUJUI. Persetujuan belum mengurangi stok fisik barang hingga serah-terima dicatat.',
-        successMessage: 'Pengajuan berhasil disetujui.',
-        endpoint: `/loan-requests/${encodedId}/approve`,
-        tone: 'primary',
-        requiresReason: false,
-        disabled: false,
-      },
       {
         key: 'reject',
         label: 'Tolak pengajuan',
         confirmTitle: 'Tolak pengajuan peminjaman',
         confirmDescription: 'Status akan berubah menjadi DITOLAK. Alasan penolakan wajib dicatat.',
-        successMessage: 'Pengajuan berhasil ditolak.',
+        successMessage: 'Pengajuan berhasil ditolak oleh BAUM.',
         endpoint: `/loan-requests/${encodedId}/reject`,
         tone: 'danger',
         requiresReason: true,
         disabled: false,
+        bodyFormat: 'reject-reason',
+      },
+    ]
+  }
+
+  if (role === 'KABAG_UMUM' && request.status === 'DIPROSES_BAUM') {
+    return [
+      {
+        key: 'approve',
+        label: 'Setujui pengajuan',
+        confirmTitle: 'Konfirmasi keputusan akhir (setuju)',
+        confirmDescription:
+          'Status berubah menjadi DISETUJUI, surat persetujuan PDF dibuat otomatis, dan notifikasi dikirim ke Kabiro. Persetujuan belum mengurangi stok fisik barang hingga serah-terima dicatat.',
+        successMessage:
+          'Keputusan akhir disetujui. Surat persetujuan PDF dan notifikasi Kabiro diproses otomatis.',
+        endpoint: `/loan-requests/${encodedId}/baum-decision`,
+        tone: 'primary',
+        requiresReason: false,
+        disabled: false,
+        bodyFormat: 'baum-approve',
+      },
+      {
+        key: 'reject',
+        label: 'Tolak pengajuan',
+        confirmTitle: 'Konfirmasi keputusan akhir (tolak)',
+        confirmDescription:
+          'Status akan berubah menjadi DITOLAK dan notifikasi dikirim ke Kabiro serta peminjam. Alasan penolakan wajib dicatat.',
+        successMessage: 'Keputusan akhir penolakan berhasil dicatat.',
+        endpoint: `/loan-requests/${encodedId}/baum-decision`,
+        tone: 'danger',
+        requiresReason: true,
+        disabled: false,
+        bodyFormat: 'baum-reject',
       },
     ]
   }

@@ -9,6 +9,7 @@ import {
   formatRoleLabel,
   getDocumentDownloadEndpoint,
   getReviewDetailEndpoint,
+  sanitizeLoanDocumentList,
   type LoanDocumentMeta,
   type LoanRequestDetail,
   type LoanRequestReport,
@@ -117,8 +118,12 @@ export default function HandoverPanel({
       })
         .then((detail) => {
           if (controller.signal.aborted) return
-          setDetailState({ data: detail, loading: false, error: '' })
-          setSelectedSummary(detail)
+          const sanitizedDetail: LoanRequestDetail = {
+            ...detail,
+            dokumen: sanitizeLoanDocumentList(detail.dokumen),
+          }
+          setDetailState({ data: sanitizedDetail, loading: false, error: '' })
+          setSelectedSummary(sanitizedDetail)
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return

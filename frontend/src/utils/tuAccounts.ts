@@ -15,8 +15,10 @@ export type TuAccount = {
   email: string
   role: 'TU'
   fakultasId: string | null
+  fakultas?: TuAccountFaculty | null
   isActive: boolean
   createdAt: string
+  updatedAt?: string
 }
 
 export type TuFilterStatus = 'ALL' | 'ACTIVE' | 'INACTIVE'
@@ -31,6 +33,8 @@ export type CreateTuAccountFormValues = {
 
 export type UpdateTuAccountFormValues = {
   namaLengkap: string
+  email?: string
+  password?: string
   fakultasId: string
 }
 
@@ -44,14 +48,27 @@ export type TuCoverageSummary = {
 }
 
 export const TU_ACCOUNTS_ENDPOINTS = {
-  list: '/users?role=TU',
-  create: '/users',
-  update: (id: string) => `/users/${encodeURIComponent(id)}`,
-  deactivate: (id: string) => `/users/${encodeURIComponent(id)}/deactivate`,
-  activate: (id: string) => `/users/${encodeURIComponent(id)}/activate`,
+  list: '/users/tu',
+  detail: (id: string) => `/users/tu/${encodeURIComponent(id)}`,
+  create: '/users/tu',
+  update: (id: string) => `/users/tu/${encodeURIComponent(id)}`,
+  updateStatus: (id: string) => `/users/tu/${encodeURIComponent(id)}/status`,
 }
 
-const PREVIEW_STORAGE_KEY = 'baum.tuAccountsPreview.v1'
+export function buildTuListEndpoint(params?: {
+  fakultasId?: string
+  isActive?: boolean
+}): string {
+  const search = new URLSearchParams()
+  if (params?.fakultasId) {
+    search.set('fakultasId', params.fakultasId)
+  }
+  if (typeof params?.isActive === 'boolean') {
+    search.set('isActive', String(params.isActive))
+  }
+  const qs = search.toString()
+  return qs ? `${TU_ACCOUNTS_ENDPOINTS.list}?${qs}` : TU_ACCOUNTS_ENDPOINTS.list
+}
 
 export function canManageTuAccounts(role: string): boolean {
   return role === 'BAUM_STAFF'
@@ -89,6 +106,16 @@ export function validateCreateTuAccountForm(
 export function validateUpdateTuAccountForm(values: UpdateTuAccountFormValues): string | null {
   const nama = sanitizeSingleLineInput(values.namaLengkap, 120)
   if (!nama) return 'Nama lengkap akun TU wajib diisi.'
+
+  if (values.email !== undefined && values.email.trim()) {
+    const emailError = validateEmailInput(values.email)
+    if (emailError) return emailError
+  }
+
+  if (values.password !== undefined && values.password.length > 0) {
+    const passwordError = validatePasswordInput(values.password, true)
+    if (passwordError) return passwordError
+  }
 
   if (!sanitizeSingleLineInput(values.fakultasId, 120)) {
     return 'Pilih fakultas penugasan untuk akun TU ini.'
@@ -164,38 +191,10 @@ export function filterTuAccounts(
 
     if (!normalizedQuery) return true
 
-    const facultyName = account.fakultasId ? (facultyMap.get(account.fakultasId) ?? '') : 'belum ditetapkan'
+    const facultyName = account.fakultas?.nama
+      ?? (account.fakultasId ? (facultyMap.get(account.fakultasId) ?? '') : 'belum ditetapkan')
     const statusText = account.isActive ? 'aktif' : 'nonaktif'
     const haystack = [account.id, account.namaLengkap, account.email, facultyName, statusText]
     return haystack.some((part) => part.toLocaleLowerCase('id-ID').includes(normalizedQuery))
   })
-}
-
-export function loadTuPreviewAccounts(): TuAccount[] {
-  try {
-    const raw = localStorage.getItem(PREVIEW_STORAGE_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (entry): entry is TuAccount =>
-        typeof entry === 'object'
-        && entry !== null
-        && typeof entry.id === 'string'
-        && typeof entry.namaLengkap === 'string'
-        && typeof entry.email === 'string'
-        && typeof entry.isActive === 'boolean',
-    )
-  } catch {
-    return []
-  }
-}
-
-export function saveTuPreviewAccounts(accounts: readonly TuAccount[]): void {
-  try {
-    // Hanya menyimpan metadata non-sensitif; kata sandi tidak pernah disimpan di browser.
-    localStorage.setItem(PREVIEW_STORAGE_KEY, JSON.stringify(accounts))
-  } catch {
-    // Abaikan kegagalan penyimpanan lokal (mis. mode privat browser).
-  }
 }
