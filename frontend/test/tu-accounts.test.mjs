@@ -67,11 +67,11 @@ const accounts = [
   },
 ]
 
-test('canManageTuAccounts hanya mengizinkan BAUM_STAFF', () => {
+test('canManageTuAccounts mengizinkan BAUM_STAFF dan KABAG_UMUM', () => {
   assert.equal(canManageTuAccounts('BAUM_STAFF'), true)
+  assert.equal(canManageTuAccounts('KABAG_UMUM'), true)
   assert.equal(canManageTuAccounts('MAHASISWA'), false)
   assert.equal(canManageTuAccounts('TU'), false)
-  assert.equal(canManageTuAccounts('KABAG_UMUM'), false)
   assert.equal(canManageTuAccounts('KABIRO'), false)
   assert.equal(TU_ACCOUNTS_ENDPOINTS.list, '/users/tu')
   assert.equal(TU_ACCOUNTS_ENDPOINTS.create, '/users/tu')

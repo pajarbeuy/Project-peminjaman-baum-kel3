@@ -71,7 +71,7 @@ export function buildTuListEndpoint(params?: {
 }
 
 export function canManageTuAccounts(role: string): boolean {
-  return role === 'BAUM_STAFF'
+  return role === 'BAUM_STAFF' || role === 'KABAG_UMUM'
 }
 
 export function validateCreateTuAccountForm(
