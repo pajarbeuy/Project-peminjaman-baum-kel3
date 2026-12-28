@@ -10,8 +10,8 @@ Folder `dokumen/` diorganisasi ke dalam **5 kategori bernomor** agar mudah ditel
 | [Gantt_Chart_Peminjaman_Sarpras_UKRI_v1_1(2).xlsx](./01-perencanaan-dan-manajemen/Gantt_Chart_Peminjaman_Sarpras_UKRI_v1_1(2).xlsx) | Jadwal proyek 5 Sprint × 2 minggu, WBS, Beban Kerja, Milestone, dan Sprint Backlog (terakhir diperbarui 29 Des 2026 pasca-review Delegasi P0 Frontend Sona & disinkronkan dengan Google Sheets). |
 | [Dokumen_Perencanaan_Proyek.docx](./01-perencanaan-dan-manajemen/Dokumen_Perencanaan_Proyek.docx) | Dokumen perencanaan proyek awal. |
 | [Delegasi_PM_2026-12-23.md](./01-perencanaan-dan-manajemen/Delegasi_PM_2026-12-23.md) | Paket delegasi resmi PM untuk Sona (P0 FE), Ghea (P1 SA), dan Azis (P1 BE). |
-| [Tiket_Backend_Sinkronisasi_Reservasi_K01_2026-12-28.md](./01-perencanaan-dan-manajemen/Tiket_Backend_Sinkronisasi_Reservasi_K01_2026-12-28.md) | Tiket tindak lanjut Backend (Azis) untuk sinkronisasi validasi reservasi K-01 pada `LoanRequestsService` & hardening ringan PDF (`F-03`). |
-| [Daftar_Temuan_Harian.md](./01-perencanaan-dan-manajemen/Daftar_Temuan_Harian.md) | Daftar temuan harian backend & integrasi terurut prioritas. |
+| [Tiket_Backend_Sinkronisasi_Reservasi_K01_2026-12-28.md](./01-perencanaan-dan-manajemen/Tiket_Backend_Sinkronisasi_Reservasi_K01_2026-12-28.md) | Tiket tindak lanjut Backend (Azis) untuk sinkronisasi validasi reservasi K-01 (`PM-CR-29-01`), penyatuan jalur `decideByBaum`/`transition` (`PM-CR-29-02`), & hardening ringan PDF (`F-03`). |
+| [Daftar_Temuan_Harian.md](./01-perencanaan-dan-manajemen/Daftar_Temuan_Harian.md) | Daftar temuan harian backend/integrasi & backlog teknis pasca-UAT v1.1 (`PM-CR-29-03`, `04`, `05`). |
 
 > **Catatan dokumen eksternal:** File placeholder `Project_Plan.docx` (0 byte) telah dihapus sesuai keputusan PM (28 Des 2026). Dokumen *Project Plan* resmi dan *sign-off* BAUM (termasuk template surat PDF `22a`) disimpan pada folder manajemen proyek terpisah di luar repository ini.
 
