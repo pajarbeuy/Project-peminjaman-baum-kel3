@@ -1,0 +1,175 @@
+/* StaffProfile.css — prefix: sp-
+   Mengikuti design system SprintTwo.css:
+   - Font: DM Sans (global)
+   - Navy #193651, teal #4b8583, border #d4dde5, muted #778a98
+   - border-radius: 11px standar
+*/
+
+.sp-page {
+  display: grid;
+  align-content: start;
+}
+
+/* ── Kartu profil ── */
+.sp-card {
+  max-width: 640px;
+  padding: 32px;
+  border: 1px solid #dde4e9;
+  border-radius: 14px;
+  background: white;
+}
+
+/* ── Blok identitas: avatar + nama + role ── */
+.sp-identity {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin-bottom: 28px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid #edf0f2;
+}
+
+.sp-avatar {
+  flex: 0 0 auto;
+  width: 68px;
+  height: 68px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: white;
+  background: #193651;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  user-select: none;
+}
+
+.sp-identity-text {
+  display: grid;
+  gap: 6px;
+}
+
+.sp-name {
+  margin: 0;
+  color: #193651;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -.025em;
+  line-height: 1.2;
+}
+
+/* Role badge: warna semantik dari sistem (teal tipis), bukan dekorasi */
+.sp-role-label {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 6px;
+  color: #285d5b;
+  background: #edf7f4;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* ── Daftar detail ── */
+.sp-details {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+
+.sp-detail-row {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding: 13px 0;
+  border-bottom: 1px solid #f0f3f5;
+}
+
+.sp-detail-row:last-child {
+  border-bottom: none;
+}
+
+.sp-details dt {
+  color: #778a98;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sp-details dd {
+  margin: 0;
+  color: #1e3c54;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* Status aktif/nonaktif — semantik, bukan dekoratif */
+.sp-status-active {
+  color: #27745d;
+  font-weight: 600;
+}
+
+.sp-status-inactive {
+  color: #9b4545;
+  font-weight: 600;
+}
+
+/* ── Catatan bawah kartu ── */
+.sp-note {
+  margin: 24px 0 0;
+  color: #778a98;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* ── Loading / error state ── */
+.sp-state-block {
+  display: grid;
+  place-items: center;
+  gap: 16px;
+  min-height: 220px;
+  text-align: center;
+  color: #6c8090;
+  font-size: 13px;
+}
+
+.sp-state-error {
+  color: #9c4641;
+  font-size: 13px;
+}
+
+/* Spinner sederhana — satu lingkaran berputar, tanpa glow */
+.sp-spinner {
+  width: 36px;
+  height: 36px;
+  border: 3px solid #d4dde5;
+  border-top-color: #4b8583;
+  border-radius: 50%;
+  animation: sp-spin .8s linear infinite;
+}
+
+@keyframes sp-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── Responsif ── */
+@media (max-width: 560px) {
+  .sp-card {
+    padding: 20px;
+  }
+
+  .sp-detail-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .sp-avatar {
+    width: 54px;
+    height: 54px;
+    font-size: 20px;
+  }
+
+  .sp-name {
+    font-size: 18px;
+  }
+}
+

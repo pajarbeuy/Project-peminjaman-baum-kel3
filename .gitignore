@@ -6,14 +6,35 @@ node_modules/
 .env
 .env.*
 !.env.example
+!.env.*.example
 backend/.env
+backend/.env.*
+!backend/.env.example
+!backend/.env.*.example
 frontend/.env
+frontend/.env.*
+!frontend/.env.example
+!frontend/.env.*.example
 
-# Build / Output
+# Build / Output / Coverage
 dist/
 build/
+coverage/
 */dist/
 */build/
+*/coverage/
+*.tsbuildinfo
+
+# Private uploads, keys, & database dumps (must never be committed)
+backend/storage/private/
+storage/private/
+*.pem
+*.key
+*.p12
+*.pfx
+*.sql
+*.dump
+*.sqlite
 
 # Logs
 npm-debug.log*
@@ -34,3 +55,4 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+~$*

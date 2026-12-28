@@ -12,6 +12,53 @@ concurrency:
 
 jobs:
   # ─────────────────────────────────────────────
+  # JOB 0: Security — Secret & Sensitive File Guard
+  # ─────────────────────────────────────────────
+  secret-hygiene:
+    name: Security · Secret & Sensitive File Guard
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check tracked files for sensitive paths & leaked credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          FAILED=0
+
+          echo "Memeriksa path file sensitif yang terlacak di Git..."
+          ENV_FILES=$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -Ev '\.example$' || true)
+          if [ -n "$ENV_FILES" ]; then
+            echo "::error::File .env non-example terdeteksi di Git:"
+            echo "$ENV_FILES"
+            FAILED=1
+          fi
+
+          PRIVATE_FILES=$(git ls-files | grep -Ei '((^|/)storage/private/|\.(pem|key|p12|pfx|sql|dump|sqlite)$|(^|/)~\$)' || true)
+          if [ -n "$PRIVATE_FILES" ]; then
+            echo "::error::File privat / kunci / dump DB / lock Office terdeteksi di Git:"
+            echo "$PRIVATE_FILES"
+            FAILED=1
+          fi
+
+          echo "Memeriksa pola credential/private key di file teks terlacak..."
+          SECRET_HITS=$(git grep -I -n -E '(-----BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|((ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,})|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|(xox[baprs]-[0-9A-Za-z-]{10,}|sk_live_[0-9A-Za-z]{20,}))' -- ':(exclude).github/workflows/ci.yml' | cut -d: -f1,2 || true)
+          if [ -n "$SECRET_HITS" ]; then
+            echo "::error::Indikasi secret/private key terdeteksi pada lokasi berikut (isi tidak ditampilkan):"
+            echo "$SECRET_HITS"
+            FAILED=1
+          fi
+
+          if [ "$FAILED" -ne 0 ]; then
+            echo "Secret & Sensitive File Guard gagal. Hapus file sensitif (git rm --cached) atau rotasi credential sebelum merge."
+            exit 1
+          fi
+
+          echo "Secret & Sensitive File Guard lulus: tidak ada file sensitif atau indikasi secret terlacak."
+
+  # ─────────────────────────────────────────────
   # JOB 1: Backend — Lint, Typecheck, Unit Test
   # ─────────────────────────────────────────────
   backend-lint-test:
