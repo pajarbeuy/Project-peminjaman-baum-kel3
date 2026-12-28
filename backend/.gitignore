@@ -39,19 +39,25 @@ lerna-debug.log*
 !.vscode/extensions.json
 
 # dotenv environment variable files
-.env.example
 .env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
+.env.*
+!.env.example
+!.env.*.example
 
 # temp directory
 .temp
 .tmp
 
-# Private uploaded documents (must never be committed)
+# Private uploaded documents, keys, & database dumps (must never be committed)
 /storage/private/
+storage/private/
+*.pem
+*.key
+*.p12
+*.pfx
+*.sql
+*.dump
+~$*
 
 # Runtime data
 pids
