@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository, In } from 'typeorm';
 import { createReadStream } from 'node:fs';
@@ -38,8 +38,16 @@ const BAUM_NON_REJECTED_STATUSES = [
   LoanRequestStatus.SELESAI,
 ];
 
+const RESERVATION_ACTIVE_STATUSES = [
+  LoanRequestStatus.DIAJUKAN,
+  LoanRequestStatus.DIVERIFIKASI_TU,
+  LoanRequestStatus.DIPROSES_BAUM,
+  LoanRequestStatus.DISETUJUI,
+];
+
 @Injectable()
 export class LoanRequestsService {
+  private readonly logger = new Logger(LoanRequestsService.name);
   constructor(
     @InjectRepository(LoanRequest) private readonly requests: Repository<LoanRequest>,
     @InjectRepository(LoanRequestItem) private readonly requestItems: Repository<LoanRequestItem>,
@@ -67,10 +75,6 @@ export class LoanRequestsService {
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Barang tidak boleh duplikat dalam satu pengajuan.');
     const dbItems = await this.items.find({ where: { id: In(ids), isActive: true } });
     if (dbItems.length !== ids.length) throw new NotFoundException('Salah satu barang tidak ditemukan.');
-    for (const requested of dto.items) {
-      const item = dbItems.find((candidate) => candidate.id === requested.itemId)!;
-      if (requested.jumlah > item.totalStok - item.jumlahDipinjam) throw new ConflictException(`Stok barang ${item.nama} tidak mencukupi.`);
-    }
     const request = await this.requests.manager.transaction(async (manager) => {
       await this.assertResourceAvailableInTx(manager, {
         roomId: dto.roomId ?? null,
@@ -78,11 +82,12 @@ export class LoanRequestsService {
         tanggalMulai: dto.tanggalMulai,
         durasiHari: dto.durasiHari,
       });
-      const lockedItems = await manager.getRepository(Item).createQueryBuilder('item').where('item.id IN (:...ids)', { ids }).andWhere('item.isActive = 1').setLock('pessimistic_write').getMany();
-      for (const requested of dto.items) {
-        const item = lockedItems.find((candidate) => candidate.id === requested.itemId);
-        if (!item || requested.jumlah > item.totalStok - item.jumlahDipinjam) throw new ConflictException(`Stok barang ${item?.nama ?? requested.itemId} tidak mencukupi.`);
-      }
+      await this.assertItemReservationsAvailableInTx(manager, {
+        items: dto.items,
+        tanggalMulai: dto.tanggalMulai,
+        durasiHari: dto.durasiHari,
+        missingAsNotFound: true,
+      });
       const created = await manager.getRepository(LoanRequest).save(manager.getRepository(LoanRequest).create({
         userId,
         tanggalMulai: dto.tanggalMulai,
@@ -209,6 +214,10 @@ export class LoanRequestsService {
       }
 
       const requestItemRepo = manager.getRepository(LoanRequestItem);
+      const needsItemReservationCheck =
+        dto.items !== undefined ||
+        dto.tanggalMulai !== undefined ||
+        dto.durasiHari !== undefined;
       let currentDetails: LoanRequestItem[];
       if (dto.items !== undefined) {
         if (!dto.items.length) {
@@ -220,26 +229,13 @@ export class LoanRequestsService {
             'Barang tidak boleh duplikat dalam satu pengajuan.',
           );
         }
-        const lockedItems = await manager
-          .getRepository(Item)
-          .createQueryBuilder('item')
-          .where('item.id IN (:...ids)', { ids })
-          .andWhere('item.isActive = 1')
-          .setLock('pessimistic_write')
-          .getMany();
-        if (lockedItems.length !== ids.length) {
-          throw new NotFoundException('Salah satu barang tidak ditemukan.');
-        }
-        for (const requested of dto.items) {
-          const item = lockedItems.find(
-            (candidate) => candidate.id === requested.itemId,
-          );
-          if (!item || requested.jumlah > item.totalStok - item.jumlahDipinjam) {
-            throw new ConflictException(
-              `Stok barang ${item?.nama ?? requested.itemId} tidak mencukupi.`,
-            );
-          }
-        }
+        await this.assertItemReservationsAvailableInTx(manager, {
+          items: dto.items,
+          tanggalMulai: nextTanggalMulai,
+          durasiHari: nextDurasiHari,
+          excludeRequestId: request.id,
+          missingAsNotFound: true,
+        });
         await requestItemRepo.delete({ loanRequestId: request.id });
         currentDetails = await requestItemRepo.save(
           dto.items.map((item) =>
@@ -254,6 +250,18 @@ export class LoanRequestsService {
         currentDetails = await requestItemRepo.find({
           where: { loanRequestId: request.id },
         });
+        if (needsItemReservationCheck && currentDetails.length) {
+          await this.assertItemReservationsAvailableInTx(manager, {
+            items: currentDetails.map((detail) => ({
+              itemId: detail.itemId,
+              jumlah: detail.jumlah,
+            })),
+            tanggalMulai: nextTanggalMulai,
+            durasiHari: nextDurasiHari,
+            excludeRequestId: request.id,
+            missingAsNotFound: true,
+          });
+        }
       }
 
       request.tanggalMulai = nextTanggalMulai;
@@ -598,6 +606,29 @@ export class LoanRequestsService {
       const lockedRequest = await manager.getRepository(LoanRequest).createQueryBuilder('request').where('request.id = :requestId AND request.userId = :userId', { requestId, userId }).setLock('pessimistic_write').getOne();
       if (!lockedRequest) throw new NotFoundException('Pengajuan tidak ditemukan.');
       if (lockedRequest.status !== LoanRequestStatus.DRAFT) throw new ConflictException('Pengajuan sudah dikirim atau tidak dapat dikirim ulang.');
+      if (lockedRequest.roomId || lockedRequest.labId) {
+        await this.assertResourceAvailableInTx(manager, {
+          roomId: lockedRequest.roomId,
+          labId: lockedRequest.labId,
+          tanggalMulai: lockedRequest.tanggalMulai,
+          durasiHari: lockedRequest.durasiHari,
+          excludeRequestId: lockedRequest.id,
+        });
+      }
+      const details = await manager
+        .getRepository(LoanRequestItem)
+        .find({ where: { loanRequestId: requestId } });
+      if (details.length) {
+        await this.assertItemReservationsAvailableInTx(manager, {
+          items: details.map((detail) => ({
+            itemId: detail.itemId,
+            jumlah: detail.jumlah,
+          })),
+          tanggalMulai: lockedRequest.tanggalMulai,
+          durasiHari: lockedRequest.durasiHari,
+          excludeRequestId: lockedRequest.id,
+        });
+      }
       const previousStatus = lockedRequest.status;
       lockedRequest.status = LoanRequestStatus.DIAJUKAN;
       const saved = await manager.getRepository(LoanRequest).save(lockedRequest);
@@ -713,13 +744,36 @@ export class LoanRequestsService {
     });
 
     if (saved.status === LoanRequestStatus.DISETUJUI) {
-      await this.generateApprovalLetterForRequest(saved, actorId, new Date());
+      try {
+        await this.generateApprovalLetterForRequest(saved, actorId, new Date());
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : String(error);
+        this.logger.warn(
+          `Pembuatan PDF awal surat persetujuan untuk pengajuan ${saved.id} gagal pasca-commit (akan di-generate ulang saat diunduh): ${message}`,
+        );
+      }
     }
     return saved;
   }
 
   async transition(requestId: string, actorId: string, role: Role, action: 'verify' | 'process' | 'approve' | 'reject', reason?: string): Promise<LoanRequest> {
-    const saved = await this.requests.manager.transaction(async (manager) => {
+    if (action === 'approve') {
+      return this.decideByBaum(requestId, actorId, role, {
+        keputusan: BaumDecision.SETUJU,
+      });
+    }
+    if (action === 'reject' && role === Role.KABAG_UMUM) {
+      if (!reason?.trim()) {
+        throw new BadRequestException('Alasan penolakan wajib diisi.');
+      }
+      return this.decideByBaum(requestId, actorId, role, {
+        keputusan: BaumDecision.TOLAK,
+        alasan: reason,
+      });
+    }
+
+    return this.requests.manager.transaction(async (manager) => {
       const request = await manager.getRepository(LoanRequest).createQueryBuilder('request').where('request.id = :requestId', { requestId }).setLock('pessimistic_write').getOne();
       if (!request) throw new NotFoundException('Pengajuan tidak ditemukan.');
 
@@ -742,15 +796,12 @@ export class LoanRequestsService {
       const previousStatus = request.status;
       let auditReason: string | null = null;
       if (action === 'reject') {
-        if (![Role.TU, Role.BAUM_STAFF, Role.KABAG_UMUM].includes(role)) {
+        if (![Role.TU, Role.BAUM_STAFF].includes(role)) {
           throw new ForbiddenException('Role ini tidak memiliki izin untuk menolak pengajuan.');
         }
         if (!reason?.trim()) throw new BadRequestException('Alasan penolakan wajib diisi.');
         if (role === Role.BAUM_STAFF && ![LoanRequestStatus.DIVERIFIKASI_TU, LoanRequestStatus.DIPROSES_BAUM].includes(request.status)) {
           throw new ConflictException('BAUM hanya dapat menolak pengajuan yang sudah diverifikasi TU atau sedang diproses.');
-        }
-        if (role === Role.KABAG_UMUM && request.status !== LoanRequestStatus.DIPROSES_BAUM) {
-          throw new ConflictException('Kabag Umum hanya dapat menolak pengajuan yang sedang diproses BAUM.');
         }
         request.status = LoanRequestStatus.DITOLAK;
         request.rejectionReason = reason.trim();
@@ -759,9 +810,6 @@ export class LoanRequestsService {
         request.status = LoanRequestStatus.DIVERIFIKASI_TU;
       } else if (action === 'process' && role === Role.BAUM_STAFF && request.status === LoanRequestStatus.DIVERIFIKASI_TU) {
         request.status = LoanRequestStatus.DIPROSES_BAUM;
-      } else if (action === 'approve' && role === Role.KABAG_UMUM && request.status === LoanRequestStatus.DIPROSES_BAUM) {
-        await this.assertAvailabilityForDecision(manager, request);
-        request.status = LoanRequestStatus.DISETUJUI;
       } else {
         throw new ConflictException('Transisi status atau role tidak valid.');
       }
@@ -775,27 +823,8 @@ export class LoanRequestsService {
         actorRole: role,
         reason: auditReason,
       });
-      if (
-        persisted.status === LoanRequestStatus.DISETUJUI ||
-        (persisted.status === LoanRequestStatus.DITOLAK && role === Role.KABAG_UMUM)
-      ) {
-        await this.notificationsService.notifyKabiroDecision(manager, {
-          loanRequest: persisted,
-          decisionStatus: persisted.status as
-            | LoanRequestStatus.DISETUJUI
-            | LoanRequestStatus.DITOLAK,
-          actorId,
-          actorRole: role,
-          reason: auditReason,
-        });
-      }
       return persisted;
     });
-
-    if (saved.status === LoanRequestStatus.DISETUJUI) {
-      await this.generateApprovalLetterForRequest(saved, actorId, new Date());
-    }
-    return saved;
   }
 
   async handover(requestId: string, actorId: string): Promise<LoanRequest> {
@@ -1059,20 +1088,130 @@ export class LoanRequestsService {
     if (!details.length) {
       throw new BadRequestException('Pengajuan tidak memiliki daftar barang.');
     }
-    const itemIds = details.map((detail) => detail.itemId);
-    const lockedItems = await manager
+    await this.assertItemReservationsAvailableInTx(manager, {
+      items: details.map((detail) => ({
+        itemId: detail.itemId,
+        jumlah: detail.jumlah,
+      })),
+      tanggalMulai: request.tanggalMulai,
+      durasiHari: request.durasiHari,
+      excludeRequestId: request.id,
+    });
+  }
+
+  /**
+   * Memvalidasi sisa kuota reservasi K-01 Opsi A pada setiap tanggal d dalam
+   * rentang [tanggalMulai, tanggalMulai + durasiHari) di dalam transaksi aktif
+   * dengan pessimistic_write lock terurut ascending pada baris items.
+   */
+  private async assertItemReservationsAvailableInTx(
+    manager: EntityManager,
+    params: {
+      items: Array<{ itemId: string; jumlah: number }>;
+      tanggalMulai: string;
+      durasiHari: number;
+      excludeRequestId?: string;
+      missingAsNotFound?: boolean;
+    },
+  ): Promise<void> {
+    if (!params.items.length) return;
+    const sortedIds = [...new Set(params.items.map((item) => item.itemId))].sort();
+    const itemQb = manager
       .getRepository(Item)
       .createQueryBuilder('item')
-      .where('item.id IN (:...ids)', { ids: itemIds })
-      .andWhere('item.isActive = 1')
-      .setLock('pessimistic_write')
-      .getMany();
-    for (const detail of details) {
-      const item = lockedItems.find((candidate) => candidate.id === detail.itemId);
-      if (!item || detail.jumlah > item.totalStok - item.jumlahDipinjam) {
-        throw new ConflictException(
-          `Stok barang ${item?.nama ?? detail.itemId} tidak mencukupi.`,
+      .where('item.id IN (:...ids)', { ids: sortedIds })
+      .andWhere('item.isActive = 1');
+    if (typeof itemQb.orderBy === 'function') {
+      itemQb.orderBy('item.id', 'ASC');
+    }
+    const lockedItems = await itemQb.setLock('pessimistic_write').getMany();
+
+    if (params.missingAsNotFound && lockedItems.length !== sortedIds.length) {
+      throw new NotFoundException('Salah satu barang tidak ditemukan.');
+    }
+
+    const endDate = this.addDaysToYmd(params.tanggalMulai, params.durasiHari);
+    const lriRepo = manager.getRepository(LoanRequestItem);
+    let overlappingRows: Array<{
+      itemId: string;
+      jumlah: string | number;
+      tanggalMulai: string;
+      durasiHari: string | number;
+    }> = [];
+
+    if (typeof lriRepo.createQueryBuilder === 'function') {
+      const overlappingQb = lriRepo
+        .createQueryBuilder('lri')
+        .innerJoin(LoanRequest, 'lr', 'lr.id = lri.loanRequestId')
+        .select('lri.itemId', 'itemId')
+        .addSelect('lri.jumlah', 'jumlah')
+        .addSelect('lr.tanggalMulai', 'tanggalMulai')
+        .addSelect('lr.durasiHari', 'durasiHari')
+        .where('lri.itemId IN (:...ids)', { ids: sortedIds })
+        .andWhere('lr.status IN (:...statuses)', {
+          statuses: RESERVATION_ACTIVE_STATUSES,
+        })
+        .andWhere('lr.tanggalMulai < :endDate', { endDate })
+        .andWhere(
+          'DATE_ADD(lr.tanggalMulai, INTERVAL lr.durasiHari DAY) > :startDate',
+          { startDate: params.tanggalMulai },
         );
+      if (params.excludeRequestId) {
+        overlappingQb.andWhere('lr.id != :excludeRequestId', {
+          excludeRequestId: params.excludeRequestId,
+        });
+      }
+      overlappingRows = await overlappingQb.getRawMany();
+    }
+
+    const rowsByItem = new Map<
+      string,
+      Array<{ start: string; end: string; jumlah: number }>
+    >();
+    for (const row of overlappingRows) {
+      const rowEnd = this.addDaysToYmd(
+        row.tanggalMulai,
+        Number(row.durasiHari),
+      );
+      const entry = {
+        start: row.tanggalMulai,
+        end: rowEnd,
+        jumlah: Number(row.jumlah),
+      };
+      const existing = rowsByItem.get(row.itemId);
+      if (existing) existing.push(entry);
+      else rowsByItem.set(row.itemId, [entry]);
+    }
+
+    const totalDays = Math.max(1, params.durasiHari);
+    for (const requested of params.items) {
+      const item = lockedItems.find(
+        (candidate) => candidate.id === requested.itemId,
+      );
+      if (!item) {
+        throw new ConflictException(
+          `Stok barang ${requested.itemId} tidak mencukupi pada tanggal yang diminta.`,
+        );
+      }
+
+      const itemReservations = rowsByItem.get(requested.itemId) ?? [];
+      for (let offset = 0; offset < totalDays; offset++) {
+        const day = this.addDaysToYmd(params.tanggalMulai, offset);
+        let reservedOnDay = 0;
+        for (const reservation of itemReservations) {
+          if (reservation.start <= day && reservation.end > day) {
+            reservedOnDay += reservation.jumlah;
+          }
+        }
+        const availableOnDay = Math.max(
+          0,
+          item.totalStok - item.jumlahDipinjam - reservedOnDay,
+        );
+        if (requested.jumlah > availableOnDay) {
+          throw new ConflictException(
+            `Stok barang ${item.nama} tidak mencukupi pada tanggal yang diminta.`,
+          );
+        }
       }
     }
   }

@@ -45,6 +45,7 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
     delete: jest.Mock;
     create: jest.Mock;
     save: jest.Mock;
+    createQueryBuilder: jest.Mock;
   };
   let historyRepository: { create: jest.Mock; save: jest.Mock };
   let userRepository: { findOne: jest.Mock };
@@ -90,6 +91,14 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
       delete: jest.fn().mockResolvedValue({ affected: 1 }),
       create: jest.fn((detail) => detail),
       save: jest.fn(async (details) => details),
+      createQueryBuilder: jest.fn(() => ({
+        innerJoin: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getRawMany: jest.fn().mockResolvedValue([]),
+      })),
     };
     historyRepository = {
       create: jest.fn((history) => history),
@@ -347,7 +356,7 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
 
       await expect(
         service.transition(request.id, 'actor-id', role, 'approve'),
-      ).rejects.toBeInstanceOf(ConflictException);
+      ).rejects.toBeInstanceOf(ForbiddenException);
     },
   );
 
@@ -2015,5 +2024,258 @@ describe('LoanRequestsService workflow, TU/BAUM visibility, and approval authori
     expect(() =>
       service['assertMinimumAdvanceDaysWib']('2026-12-30', midnightWibMoment),
     ).not.toThrow();
+  });
+
+  // ── Sinkronisasi K-01 Opsi A, PM-CR-29-02, & F-03 ─────────────────────────
+  it('K-01: create() menolak pengajuan jika total kuota terpakai oleh reservasi aktif overlap (409) dan mengunci item ascending', async () => {
+    const startYmd = futureDate(10);
+    (roomsRepo as unknown as { findOne: jest.Mock }).findOne = jest
+      .fn()
+      .mockResolvedValue({ id: 'room-1', isActive: true });
+    itemsRepo.find.mockResolvedValue([
+      { id: 'item-b', nama: 'Mikrofon', totalStok: 10, jumlahDipinjam: 2, isActive: true },
+      { id: 'item-a', nama: 'Proyektor', totalStok: 10, jumlahDipinjam: 2, isActive: true },
+    ]);
+    roomRepository.findOne.mockResolvedValue({ id: 'room-1', isActive: true });
+    requestRepository.createQueryBuilder.mockReturnValueOnce({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue(null),
+    });
+
+    const itemOrderSpy = jest.fn().mockReturnThis();
+    itemRepository.createQueryBuilder.mockReturnValueOnce({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: itemOrderSpy,
+      setLock: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([
+        { id: 'item-a', nama: 'Proyektor', totalStok: 10, jumlahDipinjam: 2, isActive: true },
+        { id: 'item-b', nama: 'Mikrofon', totalStok: 10, jumlahDipinjam: 2, isActive: true },
+      ]),
+    });
+
+    // Pengajuan lain sudah mereservasi 5 unit item-a pada hari yang sama -> sisa 10 - 2 - 5 = 3
+    requestItemRepository.createQueryBuilder.mockReturnValueOnce({
+      innerJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([
+        {
+          itemId: 'item-a',
+          jumlah: '5',
+          tanggalMulai: startYmd,
+          durasiHari: 2,
+        },
+      ]),
+    });
+
+    await expect(
+      service.create(
+        'stu-1',
+        {
+          tanggalMulai: startYmd,
+          durasiHari: 2,
+          keperluan: 'Overcommit check',
+          unitKerja: 'HIMA SI',
+          penanggungJawab: 'Budi',
+          kontakPeminjam: '08123456789',
+          roomId: 'room-1',
+          items: [
+            { itemId: 'item-b', jumlah: 1 },
+            { itemId: 'item-a', jumlah: 4 }, // > sisa 3
+          ],
+        },
+        Role.MAHASISWA,
+      ),
+    ).rejects.toThrow('Stok barang Proyektor tidak mencukupi pada tanggal yang diminta.');
+
+    expect(itemOrderSpy).toHaveBeenCalledWith('item.id', 'ASC');
+  });
+
+  it('K-01: decideByBaum & submit menolak saat reservasi aktif lain overlap dan melampaui kuota Opsi A', async () => {
+    const startYmd = futureDate(12);
+    const req = {
+      id: 'req-target',
+      userId: 'stu-1',
+      status: LoanRequestStatus.DIPROSES_BAUM,
+      roomId: 'room-1',
+      labId: null,
+      tanggalMulai: startYmd,
+      durasiHari: 2,
+    };
+    mockDecisionRequest(req, null);
+    roomRepository.findOne.mockResolvedValue({ id: 'room-1', isActive: true });
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'req-target', itemId: 'item-1', jumlah: 4 },
+    ]);
+    itemRepository.createQueryBuilder.mockReturnValueOnce({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([
+        { id: 'item-1', nama: 'Proyektor', totalStok: 10, jumlahDipinjam: 3, isActive: true },
+      ]),
+    });
+    // Reservasi aktif pada tanggal yang tumpang tindih = 5 -> sisa 10 - 3 - 5 = 2 < 4
+    requestItemRepository.createQueryBuilder.mockReturnValueOnce({
+      innerJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([
+        { itemId: 'item-1', jumlah: '5', tanggalMulai: startYmd, durasiHari: 1 },
+      ]),
+    });
+
+    await expect(
+      service.decideByBaum('req-target', 'kabag-1', Role.KABAG_UMUM, {
+        keputusan: BaumDecision.SETUJU,
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(notificationsService.notifyKabiroDecision).not.toHaveBeenCalled();
+
+    // Uji submit() dengan kondisi overlap yang sama
+    const draft = {
+      ...req,
+      status: LoanRequestStatus.DRAFT,
+    };
+    requests.findOne.mockResolvedValueOnce(draft);
+    usersRepo.findOne.mockResolvedValueOnce({
+      id: 'stu-1',
+      role: Role.MAHASISWA,
+      isActive: true,
+      namaLengkap: 'Mahasiswa SI',
+      nim: '2024001',
+      fakultasId: 'fac-fiksi',
+    });
+    facultiesRepo.findOne.mockResolvedValueOnce({ id: 'fac-fiksi', nama: 'FIKSI' });
+    documentsRepo.find.mockResolvedValueOnce(completeDocs);
+    mockDecisionRequest({ ...draft }, null);
+    itemRepository.createQueryBuilder.mockReturnValueOnce({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([
+        { id: 'item-1', nama: 'Proyektor', totalStok: 10, jumlahDipinjam: 3, isActive: true },
+      ]),
+    });
+    requestItemRepository.createQueryBuilder.mockReturnValueOnce({
+      innerJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([
+        { itemId: 'item-1', jumlah: '5', tanggalMulai: startYmd, durasiHari: 1 },
+      ]),
+    });
+
+    await expect(
+      service.submit('stu-1', 'req-target', Role.MAHASISWA),
+    ).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('K-01: update() mengizinkan perubahan saat reservasi lain tidak tumpang tindih tanggal (termasuk DIKELUARKAN tidak double-count)', async () => {
+    const newStart = futureDate(20);
+    const req = {
+      id: 'req-1',
+      userId: 'stu-1',
+      tanggalMulai: futureDate(10),
+      durasiHari: 1,
+      keperluan: 'Awal',
+      unitKerja: 'BEM',
+      penanggungJawab: 'Andi',
+      kontakPeminjam: '0812345',
+      roomId: 'room-1',
+      labId: null,
+      status: LoanRequestStatus.DIAJUKAN,
+    };
+    mockDecisionRequest(req, null);
+    roomRepository.findOne.mockResolvedValue({ id: 'room-1', isActive: true });
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'req-1', itemId: 'item-1', jumlah: 6 },
+    ]);
+    itemRepository.createQueryBuilder.mockReturnValueOnce({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([
+        { id: 'item-1', nama: 'Kursi', totalStok: 10, jumlahDipinjam: 4, isActive: true },
+      ]),
+    });
+    // Reservasi lain di tanggal berbeda (futureDate(10) bukan futureDate(20))
+    requestItemRepository.createQueryBuilder.mockReturnValueOnce({
+      innerJoin: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([
+        { itemId: 'item-1', jumlah: '5', tanggalMulai: futureDate(10), durasiHari: 1 },
+      ]),
+    });
+
+    const updated = await service.update('stu-1', Role.MAHASISWA, 'req-1', {
+      tanggalMulai: newStart,
+    });
+    expect(updated.tanggalMulai).toBe(newStart);
+  });
+
+  it('PM-CR-29-02 & F-03: transition(approve/reject) KABAG_UMUM mendelegasikan ke decideByBaum() dan gagal PDF tidak menggagalkan approval', async () => {
+    const req = {
+      id: 'req-pdf-fail',
+      status: LoanRequestStatus.DIPROSES_BAUM,
+      roomId: 'room-1',
+      labId: null,
+      tanggalMulai: '2026-12-30',
+      durasiHari: 1,
+      rejectionReason: null,
+    };
+    mockDecisionRequest(req, null);
+    roomRepository.findOne.mockResolvedValue({ id: 'room-1', isActive: true });
+    requestItemRepository.find.mockResolvedValue([
+      { loanRequestId: 'req-pdf-fail', itemId: 'item-1', jumlah: 2 },
+    ]);
+    itemRepository.createQueryBuilder.mockReturnValueOnce({
+      where: jest.fn().mockReturnThis(),
+      andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
+      setLock: jest.fn().mockReturnThis(),
+      getMany: jest.fn().mockResolvedValue([
+        { id: 'item-1', nama: 'Proyektor', totalStok: 5, jumlahDipinjam: 0, isActive: true },
+      ]),
+    });
+    approvalLetterPdfService.generateAndSave.mockRejectedValueOnce(
+      new Error('Disk penuh sementara'),
+    );
+
+    const approved = await service.transition(
+      'req-pdf-fail',
+      'kabag-1',
+      Role.KABAG_UMUM,
+      'approve',
+    );
+    expect(approved.status).toBe(LoanRequestStatus.DISETUJUI);
+    expect(notificationsService.notifyKabiroDecision).toHaveBeenCalledTimes(1);
+
+    // Delegasi reject oleh KABAG_UMUM
+    mockDecisionRequest({ ...req, status: LoanRequestStatus.DIPROSES_BAUM }, null);
+    const rejected = await service.transition(
+      'req-pdf-fail',
+      'kabag-1',
+      Role.KABAG_UMUM,
+      'reject',
+      '  Ruang dipakai wisuda  ',
+    );
+    expect(rejected.status).toBe(LoanRequestStatus.DITOLAK);
+    expect(rejected.rejectionReason).toBe('Ruang dipakai wisuda');
+    expect(notificationsService.notifyKabiroDecision).toHaveBeenCalledTimes(2);
   });
 });
