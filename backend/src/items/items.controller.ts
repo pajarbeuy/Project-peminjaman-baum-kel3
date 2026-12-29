@@ -32,10 +32,15 @@ export class ItemsController {
 
   @Public()
   @Get()
-  @ApiOperation({ summary: 'Daftar barang aktif dan stok tersedia' })
+  @ApiOperation({
+    summary: 'Daftar barang aktif dan stok fisik saat ini',
+    description:
+      'Mengembalikan stok fisik saat ini (stokTersedia = totalStok - jumlahDipinjam) tanpa memperhitungkan reservasi per tanggal.',
+  })
   @ApiResponse({
     status: 200,
-    description: 'Daftar barang aktif.',
+    description:
+      'Daftar barang aktif beserta stokTersedia (stok fisik saat ini).',
     schema: {
       example: [
         {
@@ -57,11 +62,17 @@ export class ItemsController {
 
   @Public()
   @Get('availability')
-  @ApiOperation({ summary: 'Cek ketersediaan stok barang pada tanggal tertentu' })
+  @ApiOperation({
+    summary:
+      'Cek ketersediaan stok barang pada tanggal tertentu (rumus K-01 Opsi A)',
+    description:
+      'Menghitung stokTersedia pada tanggal dipilih = max(0, totalStok - jumlahDipinjam - reservasiPada(date)), dengan reservasi mencakup status DIAJUKAN, DIVERIFIKASI_TU, DIPROSES_BAUM, dan DISETUJUI.',
+  })
   @ApiQuery({ name: 'date', required: true, example: '2026-12-30' })
   @ApiResponse({
     status: 200,
-    description: 'Daftar stok tersedia pada tanggal yang diminta.',
+    description:
+      'Daftar stok tersedia pada tanggal yang diminta (stokTersedia = sisa kuota reservasi tanggal tersebut).',
     schema: {
       example: [
         {
@@ -79,8 +90,8 @@ export class ItemsController {
   })
   @ApiResponse(
     apiErrorExample(
-      409,
-      'Conflict',
+      400,
+      'Bad Request',
       'Format tanggal harus YYYY-MM-DD.',
       'Format tanggal tidak valid.',
     ),

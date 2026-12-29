@@ -178,6 +178,10 @@ Response availability tanggal menambahkan:
 }
 ```
 
+> **Perbedaan dua angka `stokTersedia` (Keputusan PM K-01 Opsi A):**
+> - `GET /items`: `stokTersedia = totalStok - jumlahDipinjam` (**stok fisik saat ini**, belum mengurangi reservasi tanggal mendatang). Cocok untuk label *"Stok Fisik Saat Ini"* pada daftar inventaris.
+> - `GET /items/availability?date=YYYY-MM-DD`: `stokTersedia = max(0, totalStok - jumlahDipinjam - jumlahTerpakai)` (**sisa kuota tersedia pada tanggal dipilih**), dengan `jumlahTerpakai` menjumlahkan pengajuan aktif berstatus `DIAJUKAN`, `DIVERIFIKASI_TU`, `DIPROSES_BAUM`, dan `DISETUJUI` (tidak termasuk `DIKELUARKAN` karena sudah tercatat pada `jumlahDipinjam`). Cocok untuk label *"Stok Tersedia pada Tanggal Dipilih"*. Validasi penolakan `create`, `update`, `submit`, dan keputusan akhir BAUM (`decideByBaum` / `/approve`) menggunakan rumus Opsi A yang sama.
+
 ### Pengelolaan barang oleh BAUM Staff
 
 ```http

@@ -70,20 +70,32 @@ describe('ItemsService (CR-02 stok availability)', () => {
     });
   });
 
-  it('memverifikasi perhitungan K-01: DIAJUKAN/DISETUJUI mengurangi via jumlahTerpakai, DIKELUARKAN hanya via jumlahDipinjam, SELESAI/DITOLAK tidak mengurangi', async () => {
+  it('memverifikasi skenario U-1 s.d. U-9 rumus K-01 Opsi A pada findAvailability', async () => {
     const scenarios = [
-      { status: 'DIAJUKAN', jumlahDipinjam: 0, jumlahTerpakai: 4, expected: 6 },
-      { status: 'DISETUJUI', jumlahDipinjam: 0, jumlahTerpakai: 4, expected: 6 },
-      { status: 'DIKELUARKAN', jumlahDipinjam: 4, jumlahTerpakai: 0, expected: 6 },
-      { status: 'SELESAI', jumlahDipinjam: 0, jumlahTerpakai: 0, expected: 10 },
-      { status: 'DITOLAK', jumlahDipinjam: 0, jumlahTerpakai: 0, expected: 10 },
+      // U-1: DIAJUKAN mencakup d -> masuk reservasi
+      { code: 'U-1', status: 'DIAJUKAN', jumlahDipinjam: 0, jumlahTerpakai: 4, expected: 6 },
+      // U-2: DIVERIFIKASI_TU dan DIPROSES_BAUM mencakup d -> masuk reservasi
+      { code: 'U-2a', status: 'DIVERIFIKASI_TU', jumlahDipinjam: 0, jumlahTerpakai: 3, expected: 7 },
+      { code: 'U-2b', status: 'DIPROSES_BAUM', jumlahDipinjam: 0, jumlahTerpakai: 5, expected: 5 },
+      // U-3: DISETUJUI mencakup d -> masuk reservasi (stok fisik belum berubah)
+      { code: 'U-3', status: 'DISETUJUI', jumlahDipinjam: 0, jumlahTerpakai: 4, expected: 6 },
+      // U-4: DIKELUARKAN -> masuk jumlahDipinjam, tidak masuk reservasi (tidak double-count)
+      { code: 'U-4', status: 'DIKELUARKAN', jumlahDipinjam: 4, jumlahTerpakai: 0, expected: 6 },
+      // U-5: SELESAI -> tidak dihitung di kedua komponen
+      { code: 'U-5', status: 'SELESAI', jumlahDipinjam: 0, jumlahTerpakai: 0, expected: 10 },
+      // U-6: DITOLAK -> tidak dihitung di kedua komponen
+      { code: 'U-6', status: 'DITOLAK', jumlahDipinjam: 0, jumlahTerpakai: 0, expected: 10 },
+      // U-7: Tanggal d di luar rentang pengajuan -> jumlahTerpakai = 0
+      { code: 'U-7', status: 'OUT_OF_RANGE', jumlahDipinjam: 2, jumlahTerpakai: 0, expected: 8 },
+      // U-8: Reservasi + dipinjam melebihi totalStok -> dibatasi 0 (tidak negatif)
+      { code: 'U-8', status: 'CLAMP_ZERO', jumlahDipinjam: 6, jumlahTerpakai: 7, expected: 0 },
     ];
 
     for (const s of scenarios) {
       dataSource.query.mockResolvedValueOnce([
         {
-          id: `item-${s.status}`,
-          kode: 'BRG-TEST',
+          id: `item-${s.code}`,
+          kode: `BRG-${s.code}`,
           nama: 'Barang Uji',
           kategori: 'Uji',
           totalStok: 10,
@@ -96,5 +108,10 @@ describe('ItemsService (CR-02 stok availability)', () => {
       const [row] = await service.findAvailability('2026-12-30');
       expect(row.stokTersedia).toBe(s.expected);
     }
+
+    // U-9: Format tanggal salah -> HTTP 400 BadRequestException
+    await expect(service.findAvailability('2026/12/30')).rejects.toThrow(
+      BadRequestException,
+    );
   });
 });
